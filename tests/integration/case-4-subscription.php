@@ -265,6 +265,21 @@ try {
 same( '不能用別人的卡', array( true, 'card-token-B' ), array( $refused, wcs_get_subscription( $subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) ) );
 $_POST = array();
 
+title( '區塊結帳不列出 PayNow 的卡' );
+$listed = function () use ( $user ) {
+	$ours = array();
+	foreach ( wc_get_customer_saved_methods_list( $user ) as $items ) {
+		foreach ( $items as $item ) {
+			$ours[] = $item['method']['gateway'];
+		}
+	}
+	return in_array( 'ys_paynow_credit_subscription', $ours, true );
+};
+same( '結帳時不列', false, $listed() );
+add_filter( 'woocommerce_is_account_page', '__return_true' );
+same( '我的帳號照樣列', true, $listed() );
+remove_filter( 'woocommerce_is_account_page', '__return_true' );
+
 title( '同步卡片、刪卡' );
 $known = count( YSCards::of_user( $user ) );
 YSPaynowMock::set( 'cards', array( array( 'token' => 'card-token-D', 'suffix' => '1234', 'card_type' => 'VISA' ), array( 'token' => 'card-token-A', 'suffix' => '4242', 'card_type' => 'VISA' ) ) );

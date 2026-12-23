@@ -11,6 +11,7 @@ namespace yangsheep\paynow\payment\frontend;
 
 use yangsheep\paynow\payment\customer\YSCards;
 use yangsheep\paynow\payment\customer\YSCustomers;
+use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
 use yangsheep\paynow\payment\subscription\YSSubscriptions;
 use yangsheep\paynow\payment\utils\YSOptions;
 
@@ -27,6 +28,32 @@ final class YSAccountCards {
 		add_action( 'template_redirect', array( __CLASS__, 'sync' ) );
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'style' ) );
 		add_action( 'woocommerce_after_account_payment_methods', array( __CLASS__, 'actions' ) );
+		add_filter( 'woocommerce_saved_payment_methods_list', array( __CLASS__, 'only_in_account' ), 99 );
+	}
+
+	/**
+	 * PayNow 的卡片只列在「我的帳號」
+	 *
+	 * 區塊結帳會把會員存過的卡片都列成付款方式，買一般商品時也會列出定期扣款的卡，選了卻不能付。
+	 * 付款時一律在 PayNow 的表單裡選卡，首期 0 元則在付款方式的說明裡選，所以結帳時不列。
+	 *
+	 * @param array $list 依種類分組的卡片。
+	 */
+	public static function only_in_account( $list ) {
+		if ( is_account_page() || ! is_array( $list ) ) {
+			return $list;
+		}
+		foreach ( $list as $type => $items ) {
+			$list[ $type ] = array_values(
+				array_filter(
+					(array) $items,
+					function ( $item ) {
+						return ! isset( YSOnsiteGateway::types()[ $item['method']['gateway'] ?? '' ] );
+					}
+				)
+			);
+		}
+		return array_filter( $list );
 	}
 
 	/** 預設的卡片後面加上「預設」；WooCommerce 只有給那一列一個類別，沒有寫出來 */
