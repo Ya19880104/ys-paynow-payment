@@ -122,7 +122,7 @@ ys-paynow-payment/
 │   ├── settings/                     # 設定頁、舊外掛轉移
 │   ├── subscription/                 # 訂閱扣款
 │   └── utils/                        # 設定、訂單紀錄、鎖、金額、日期
-├── tests/                            # 單元測試：php tests/test-*.php；integration/ 只在測試站使用
+├── tests/                            # 單元測試：php tests/test-*.php；integration/、browser/ 只在測試站使用
 ├── vendor/                           # YS Plugin Hub Client
 └── ys-paynow-payment.php             # 主外掛檔案
 ```

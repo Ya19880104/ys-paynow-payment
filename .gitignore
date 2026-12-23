@@ -91,6 +91,7 @@ auth.json
 known_hosts
 
 # Local dev / deploy helpers that may hold creds
+/tests/site.local/
 deploy.py
 deploy.sh
 deploy.local.*

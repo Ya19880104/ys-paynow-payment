@@ -1,0 +1,8 @@
+{
+  "name": "ys-paynow-payment-browser-tests",
+  "private": true,
+  "description": "YS PayNow Payment 的瀏覽器測試（只在測試站使用）",
+  "dependencies": {
+    "playwright-core": "1.58"
+  }
+}
