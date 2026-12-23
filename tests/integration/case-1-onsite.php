@@ -150,7 +150,7 @@ foreach ( array( 'ys_paynow_credit', 'paynow-credit' ) as $id ) {
 	same( $id . '：一般結帳不帶', false, strpos( $gateway->process_payment( $order->get_id() )['redirect'], 'ys_paynow_method' ) );
 	$order->set_created_via( 'store-api' );
 	$order->save();
-	ok( $id . '：區塊結帳有帶', strpos( $gateway->process_payment( $order->get_id() )['redirect'], 'ys_paynow_method=' . $id ) );
+	ok( $id . '：區塊結帳有帶方式與時間', preg_match( '/[?&]ys_paynow_method=' . $id . '\.\d{10}(&|$)/', $gateway->process_payment( $order->get_id() )['redirect'] ) );
 }
 
 title( 'PayNow 沒有回應' );

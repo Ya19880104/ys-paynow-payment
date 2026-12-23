@@ -259,7 +259,9 @@
 				const error = reply && reply.error;
 				if ( error ) {
 					ended = error.fields || /^4(?!0[89])\d\d$/.test( error.status ) ? 'sure' : 'maybe';
-					reason = error.fields ? text.fields : text.refused.replace( '%s', error.message || '' );
+					// 斷線時元件給的錯誤是空的，就用一般的說明。
+					reason = error.message ? text.refused.replace( '%s', () => error.message ) : '';
+					reason = error.fields ? text.fields : reason;
 				}
 			} catch ( e ) {
 				ended = 'maybe';

@@ -48,14 +48,14 @@ final class YSPayPage {
 	 * 訂單成立後要去的付款頁
 	 *
 	 * 區塊結帳送出訂單時，瀏覽器可能還有一個「存草稿」的請求沒跑完，WooCommerce 會用它把付款方式蓋回前一個選擇，
-	 * 付款頁就沒有東西可以按。所以在網址帶著顧客真正選的方式，打開時再改回來。
+	 * 付款頁就沒有東西可以按。所以在網址帶著顧客真正選的方式與結帳時間，打開時再改回來。
 	 *
 	 * @param \WC_Order $order  訂單。
 	 * @param string    $method 顧客選的付款方式。
 	 */
 	public static function url_for( $order, string $method ): string {
 		$url = $order->get_checkout_payment_url( true );
-		return 'store-api' === $order->get_created_via() ? add_query_arg( self::CHOSEN, $method, $url ) : $url;
+		return 'store-api' === $order->get_created_via() ? add_query_arg( self::CHOSEN, $method . '.' . time(), $url ) : $url;
 	}
 
 	/**
@@ -65,12 +65,19 @@ final class YSPayPage {
 	 */
 	private static function restore_method( $order ) {
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- 訂單鑰匙已核對。
-		$chosen = isset( $_GET[ self::CHOSEN ] ) && is_string( $_GET[ self::CHOSEN ] ) ? sanitize_key( $_GET[ self::CHOSEN ] ) : '';
-		if ( '' === $chosen || isset( $_GET['pay_for_order'] ) || $chosen === $order->get_payment_method() || ! $order->needs_payment() ) {
+		$chosen = isset( $_GET[ self::CHOSEN ] ) && is_string( $_GET[ self::CHOSEN ] ) ? explode( '.', sanitize_text_field( wp_unslash( $_GET[ self::CHOSEN ] ) ) ) : array();
+		if ( 2 !== count( $chosen ) || isset( $_GET['pay_for_order'] ) || $chosen[0] === $order->get_payment_method() || ! $order->needs_payment() ) {
 			return;
 		}
 		// phpcs:enable
-		$gateway = WC()->payment_gateways()->get_available_payment_gateways()[ $chosen ] ?? null;
+
+		// 這次結帳之後已經打開過付款頁：顧客是改選了別的方式，又按上一頁回到這個網址，不能再改回來。
+		foreach ( YSAttempts::all( $order ) as $attempt ) {
+			if ( $attempt['created'] >= (int) $chosen[1] ) {
+				return;
+			}
+		}
+		$gateway = WC()->payment_gateways()->get_available_payment_gateways()[ $chosen[0] ] ?? null;
 		if ( $gateway instanceof YSOnsiteGateway || $gateway instanceof YSRedirectGateway ) {
 			$order->set_payment_method( $gateway );
 			$order->save();

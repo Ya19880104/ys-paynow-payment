@@ -231,12 +231,21 @@ def member(s):
 def restore(s):
     # 區塊結帳存草稿時，把付款方式蓋回前一個選擇
     o = s.tool('order', method='ys_paynow_credit', via='store-api')
-    open_page = lambda more='': s.call(o['pay'] + more, headers=BROWSER)[2]
+
+    def open_page(method, at):
+        page = s.call(f'{o["pay"]}&ys_paynow_method={method}.{at}', headers=BROWSER)[2]
+        shown = 'onsite' if 'class="ys-paynow-pay"' in page else 'redirect' if 'service/etopm.aspx' in page else ''
+        return shown, s.look(o)['method']
+
     s.tool('method', id=o['id'], to='bacs')
-    s.same('不認得的方式不改', (False, 'bacs'), ('class="ys-paynow-pay"' in open_page('&ys_paynow_method=cod'), s.look(o)['method']))
-    s.same('改回顧客選的站內付', (True, 'ys_paynow_credit'), ('class="ys-paynow-pay"' in open_page('&ys_paynow_method=ys_paynow_credit'), s.look(o)['method']))
+    s.same('不認得的方式不改', ('', 'bacs'), open_page('cod', 1))
+    s.same('改回顧客選的站內付', ('onsite', 'ys_paynow_credit'), open_page('ys_paynow_credit', 1))
     s.tool('method', id=o['id'], to='bacs')
-    s.same('改回顧客選的跳轉付款', (True, 'paynow-credit'), ('service/etopm.aspx' in open_page('&ys_paynow_method=paynow-credit'), s.look(o)['method']))
+    s.same('改回顧客選的跳轉付款', ('redirect', 'paynow-credit'), open_page('paynow-credit', 1))
+    opened = s.look(o)['attempts'][-1]['created']
+    s.tool('method', id=o['id'], to='bacs')
+    s.same('付款頁打開過，顧客又改選別的，再按上一頁回來：不改', ('', 'bacs'), open_page('paynow-credit', opened))
+    s.same('之後重新結帳一次：照這一次選的', ('redirect', 'paynow-credit'), open_page('paynow-credit', opened + 1))
 
 
 TESTS = [onsite, back, redirect_ok, redirect_fail, atm, barcode, apple, two_tabs, choose_wait, member, restore]
