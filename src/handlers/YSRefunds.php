@@ -26,7 +26,8 @@ defined( 'ABSPATH' ) || exit;
 
 final class YSRefunds {
 
-	const HOOK = 'ys_paynow_payment_refund_check';
+	const HOOK   = 'ys_paynow_payment_refund_check';
+	const ANSWER = 'ys_paynow_refund_answer';
 
 	/** 處理中的退款幾秒後查：10 分、1 小時、6 小時、1 天、3 天、7 天 */
 	const STEPS = array( 600, 3600, 21600, 86400, 259200, 604800 );
@@ -41,7 +42,7 @@ final class YSRefunds {
 	 */
 	public static function init() {
 		add_action( self::HOOK, array( __CLASS__, 'follow_up' ), 10, 3 );
-		add_action( 'admin_post_ys_paynow_refund_release', array( __CLASS__, 'release' ) );
+		add_action( 'admin_post_' . self::ANSWER, array( __CLASS__, 'answer' ) );
 	}
 
 	/*
@@ -174,6 +175,7 @@ final class YSRefunds {
 							'amount' => $amount,
 							'state'  => self::SENT,
 							'booked' => false, // WooCommerce 有沒有登記
+							'same'   => self::count_booked( $order, $amount ), // WooCommerce 先登記才呼叫這裡，沒退成才刪掉，所以包含這一筆
 							'time'   => time(),
 						)
 					);
@@ -284,21 +286,26 @@ final class YSRefunds {
 					return;
 				}
 				/* translators: %s: amount */
-				$note = __( '向 PayNow 查詢後，確認退款 NT$%s 有送到，不用再退一次。', 'ys-paynow-payment' );
-				if ( self::is_short( $order ) ) {
+				$note = __( '退款 NT$%s 確定有送到，不用再退一次。', 'ys-paynow-payment' );
+				// 同金額的退款比送出時少，代表這一筆沒有登記，店家也還沒有自己補登。
+				if ( self::count_booked( $order, (int) $record['amount'] ) < $record['same'] ) {
 					$done = wc_create_refund(
 						array(
 							'order_id' => $order_id,
 							'amount'   => $record['amount'],
-							'reason'   => __( '向 PayNow 查詢後補登', 'ys-paynow-payment' ),
+							'reason'   => __( '補登 PayNow 的退款', 'ys-paynow-payment' ),
 						)
 					);
 					/* translators: %s: amount */
-					$note = __( '向 PayNow 查詢後，確認退款 NT$%s 其實有送到，已經補登，不用再退一次。', 'ys-paynow-payment' );
+					$note = __( '退款 NT$%s 其實有送到，已經補登，不用再退一次。', 'ys-paynow-payment' );
 					if ( is_wp_error( $done ) ) {
+						if ( (float) $order->get_remaining_refund_amount() >= $record['amount'] ) {
+							/* translators: %s: amount */
+							$order->add_order_note( sprintf( __( 'PayNow 其實已經收到退款 NT$%s，但 WooCommerce 沒有登記成功。請用「手動退款」補登，再按一次「向 PayNow 查詢」；不要再從 PayNow 退一次。', 'ys-paynow-payment' ), number_format( $record['amount'] ) ) );
+							return;
+						}
 						/* translators: %s: amount */
-						$order->add_order_note( sprintf( __( 'PayNow 其實已經收到退款 NT$%s，但 WooCommerce 沒有登記成功。請用「手動退款」補登，再按一次「向 PayNow 查詢」；不要再從 PayNow 退一次。', 'ys-paynow-payment' ), number_format( $record['amount'] ) ) );
-						return;
+						$note = __( '退款 NT$%s 其實有送到，但訂單剩下可以退的金額不夠，沒有補登。請核對總共退了多少。', 'ys-paynow-payment' );
 					}
 				}
 				$order            = YSOrderLock::fresh( $order_id );
@@ -329,16 +336,19 @@ final class YSRefunds {
 	}
 
 	/**
-	 * WooCommerce 登記的退款是不是比 PayNow 收到的少
+	 * WooCommerce 登記了幾筆這個金額的退款
 	 *
-	 * @param \WC_Order $order 訂單。
+	 * 訂單可能另外有不經 PayNow 的退款，只比總額會看不出少了哪一筆。
+	 *
+	 * @param \WC_Order $order  訂單。
+	 * @param int       $amount 金額。
 	 */
-	private static function is_short( $order ): bool {
-		$total = 0;
-		foreach ( self::all( $order ) as $record ) {
-			$total += self::is_accepted( $record ) ? (int) $record['amount'] : 0;
+	private static function count_booked( $order, int $amount ): int {
+		$count = 0;
+		foreach ( $order->get_refunds() as $refund ) {
+			$count += YSAmount::parse( $refund->get_amount() ) === $amount ? 1 : 0;
 		}
-		return round( (float) $order->get_total_refunded() ) < $total;
+		return $count;
 	}
 
 	/**
@@ -409,13 +419,13 @@ final class YSRefunds {
 			$seen   = $before ? 'none' : YSRedirectApi::refund_state( $record['key'], $record['env'] );
 			$state  = 'none' === $seen ? null : ( 'done' === $seen ? self::DONE : self::PROCESSING );
 		} else {
-			// 以前被拒絕、又沒有拿到編號的同金額退款，和這一筆分不清楚，查到「沒退成」就不能算數。
-			$unnamed = array_filter(
-				$others,
-				function ( $other ) use ( $record ) {
-					return self::REFUSED === $other['state'] && '' === $other['uuid'] && (int) $other['amount'] === (int) $record['amount'];
+			// 沒有拿到編號的同金額退款（被拒絕的，或店家自己確認過的）和這一筆分不清楚，查到同一種結果就不能算數。
+			$unnamed = array();
+			foreach ( $others as $other ) {
+				if ( '' === $other['uuid'] && (int) $other['amount'] === (int) $record['amount'] ) {
+					$unnamed[ self::is_accepted( $other ) ? 'accepted' : 'refused' ] = true;
 				}
-			);
+			}
 			// 官方沒有寫退款列表的格式，只認得出編號、付款編號、金額都對的那一筆。
 			$rows = ( new YSPaynowApi( $record['env'] ) )->list_refunds( 1, 100 )['result'];
 			$rows = isset( $rows['items'] ) && is_array( $rows['items'] ) ? $rows['items'] : $rows;
@@ -426,7 +436,7 @@ final class YSRefunds {
 					&& ! in_array( $row['uuid'], wp_list_pluck( $others, 'uuid' ), true ) ) {
 					// 同金額有好幾筆時，有收下的那一筆優先。
 					$seen = self::state_of( array( 'outcome' => 'ok', 'result' => $row ) );
-					$skip = self::SENT === $seen || ( self::REFUSED === $seen && $unnamed );
+					$skip = self::SENT === $seen || isset( $unnamed[ self::REFUSED === $seen ? 'refused' : 'accepted' ] );
 					if ( ! $skip && ( null === $state || self::REFUSED === $state ) ) {
 						$state = $seen;
 						$uuid  = $row['uuid'];
@@ -445,28 +455,49 @@ final class YSRefunds {
 	}
 
 	/**
-	 * 店家在 PayNow 後台確認沒有那筆退款後，解除鎖定
+	 * 查不到結果時，店家到 PayNow 後台看過，回到訂單按「PayNow 已經退款」或「PayNow 沒有退款」
 	 */
-	public static function release() {
+	public static function answer() {
 		$order_id = isset( $_GET['order_id'] ) ? absint( $_GET['order_id'] ) : 0;
-		check_admin_referer( 'ys_paynow_refund_release_' . $order_id );
-		if ( ! current_user_can( 'edit_shop_orders' ) ) {
-			wp_die( esc_html__( '權限不足。', 'ys-paynow-payment' ), '', array( 'response' => 403 ) );
+		check_admin_referer( self::ANSWER . '_' . $order_id );
+		$order = current_user_can( 'edit_shop_orders' ) ? wc_get_order( $order_id ) : false;
+		if ( ! $order ) {
+			wp_die( esc_html__( '找不到訂單，或權限不足。', 'ys-paynow-payment' ), '', array( 'response' => 403 ) );
 		}
 
-		$order = wc_get_order( $order_id );
-		$open  = $order ? self::unresolved( $order ) : null;
-		if ( $open ) {
-			try {
-				self::update( $order_id, $open['id'], self::REFUSED, '' );
-			} catch ( YSLockBusyException $e ) {
-				wp_die( esc_html__( '這張訂單正在處理別的動作，請回上一頁，過一分鐘再按一次「解除」。', 'ys-paynow-payment' ), '', array( 'response' => 503, 'back_link' => true ) );
-			}
-			/* translators: 1: user name, 2: amount */
-			$order->add_order_note( sprintf( __( '%1$s 確認 PayNow 沒有退款 NT$%2$s，解除鎖定。如果訂單上已經有這筆退款紀錄，請把它刪除。', 'ys-paynow-payment' ), wp_get_current_user()->display_name, number_format( $open['amount'] ) ) );
+		try {
+			self::settle( $order_id, ! empty( $_GET['refunded'] ) );
+		} catch ( YSLockBusyException $e ) {
+			wp_die( esc_html__( '這張訂單正在處理別的動作，請回上一頁，過一分鐘再按一次。', 'ys-paynow-payment' ), '', array( 'response' => 503, 'back_link' => true ) );
 		}
-		wp_safe_redirect( $order ? $order->get_edit_order_url() : admin_url() );
+		wp_safe_redirect( $order->get_edit_order_url() );
 		exit;
+	}
+
+	/**
+	 * 照店家的回答處理不知道結果的那一筆
+	 *
+	 * @param int  $order_id    訂單編號。
+	 * @param bool $is_refunded PayNow 後台有沒有這筆退款。
+	 */
+	public static function settle( int $order_id, bool $is_refunded ) {
+		$order = wc_get_order( $order_id );
+		$open  = self::unresolved( $order );
+		if ( ! $open ) {
+			return;
+		}
+
+		self::update( $order_id, $open['id'], $is_refunded ? self::DONE : self::REFUSED, '' );
+		$note = $is_refunded
+			/* translators: 1: user name, 2: amount */
+			? __( '%1$s 確認 PayNow 已經退款 NT$%2$s。', 'ys-paynow-payment' )
+			/* translators: 1: user name, 2: amount */
+			: __( '%1$s 確認 PayNow 沒有退款 NT$%2$s，可以重新退款。如果訂單上已經有這筆退款紀錄，請把它刪除。', 'ys-paynow-payment' );
+		$order->add_order_note( sprintf( $note, wp_get_current_user()->display_name, number_format( $open['amount'] ) ) );
+
+		if ( $is_refunded ) {
+			self::book( $order_id, $open['id'] );
+		}
 	}
 
 	/*

@@ -90,6 +90,8 @@ same( '條碼多等三天', 'on-hold', fresh( $order )->get_status() );
 age( $order, $fields['OrderNo'], 0, time() - 4 * DAY_IN_SECONDS );
 YSRecheck::run( $order->get_id(), $fields['OrderNo'], 0 );
 same( '過期取消', 'cancelled', fresh( $order )->get_status() );
+$count = notes( $order, 'PayNow 顯示客人已經取號' );
+same( '店家再查一次：維持過期', array( Applier::EXPIRED, YSAttempts::STATE_EXPIRED, 'cancelled', $count ), array( \yangsheep\paynow\payment\admin\YSOrderMetaBox::look_up( fresh( $order ) ), attempt( $order )['state'], fresh( $order )->get_status(), notes( $order, 'PayNow 顯示客人已經取號' ) ) );
 same( '過期後才繳進來：保留給店家核對', array( Applier::REVIEW, 'on-hold' ), array( legacy_receive( legacy_post( $order, array( 'TranStatus' => 'S', 'PayType' => '10' ) ) ), fresh( $order )->get_status() ) );
 
 title( '繳費資訊沒有傳回本站' );

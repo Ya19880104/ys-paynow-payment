@@ -1,6 +1,7 @@
 <?php
 // 站內付：信用卡、分期、虛擬帳號、超商、LINE Pay、Apple Pay
 
+use yangsheep\paynow\payment\admin\YSOrderMetaBox;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\frontend\YSOrderDisplay;
 use yangsheep\paynow\payment\handlers\YSPaymentApplier as Applier;
@@ -113,9 +114,14 @@ same( '顧客離開了，排程也查得到', array( 'processing', 1 ), array( f
 
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = $ended( $order );
+ob_start();
+YSOrderMetaBox::render( fresh( $order ) );
+$box = ob_get_clean();
+same( '後台寫送出過、沒有付成', array( true, false ), array( false !== strpos( $box, '沒有付成' ), strpos( $box, '沒有按下付款' ) ) );
 YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'processing', 'payment' => array( 'status' => 'Processing' ) ) );
 $answer = step( 'prepare', $order );
 same( '其實送到了、還在處理：請顧客等，可以說沒有完成', array( true, true, YSAttempts::STATE_SENT ), array( $answer['wait'] ?? null, $answer['again'] ?? null, attempt( $order )['state'] ) );
+ok( '回到「還在等結果的訂單」', fresh( $order )->get_meta( YSOrderMeta::PENDING ) );
 same( '說沒有完成就能重新付款', true, step( 'prepare', $order, array( 'again' => '1' ) )['ok'] ?? null );
 
 $order   = make_order( 'ys_paynow_credit' );
@@ -288,6 +294,24 @@ YSRecheck::check( $order->get_id(), $attempt, 'browser' );
 YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Expired' ) ) );
 YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
 same( '取消訂單', array( 'cancelled', YSAttempts::STATE_EXPIRED ), array( fresh( $order )->get_status(), attempt( $order )['state'] ) );
+fresh( $order )->update_status( 'on-hold' );
+same( '店家重新打開後按查詢：說明已過期，不會再取消一次', array( Applier::EXPIRED, 'on-hold' ), array( YSOrderMetaBox::look_up( fresh( $order ) ), fresh( $order )->get_status() ) );
+YSPaynowMock::succeed( $attempt['intent'], array(), array( 'lastFourDigitsOfCard' => '' ) );
+same( '其實有繳費：照樣入帳', array( Applier::PAID, 'processing' ), array( YSOrderMetaBox::look_up( fresh( $order ) ), fresh( $order )->get_status() ) );
+
+title( '「向 PayNow 查詢」以最新的一筆說明' );
+$order = make_order( 'ys_paynow_credit' );
+$first = send_onsite( $order );
+YSPaynowMock::intent( $first['intent'], array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'amount' => 1250 ) ) );
+step( 'confirm', $order, array( 'attempt' => $first['key'], 'ended' => 'sure' ) );
+$second = send_onsite( $order );
+YSPaynowMock::intent( $second['intent'], array( 'status' => 'processing', 'payment' => array( 'status' => 'Processing' ) ) );
+same( '最新的還在處理，較早的失敗', Applier::PROCESSING, YSOrderMetaBox::look_up( fresh( $order ) ) );
+YSPaynowMock::succeed( $first['intent'] );
+same( '較早的其實有收到', array( Applier::PAID, 'processing' ), array( YSOrderMetaBox::look_up( fresh( $order ) ), fresh( $order )->get_status() ) );
+YSPaynowMock::succeed( $second['intent'] );
+same( '兩筆都收到', Applier::DUPLICATE, YSOrderMetaBox::look_up( fresh( $order ) ) );
+same( '都查完了', 'none', YSOrderMetaBox::look_up( fresh( $order ) ) );
 
 title( '虛擬帳號過期，但客人換了付款方式或已付別筆' );
 $wait_atm = function ( $order ) use ( $due ) {
@@ -399,5 +423,8 @@ same( '會帶出存過的卡', true, isset( YSPaynowMock::last( 'create' )['cust
 wp_set_current_user( 0 );
 $_POST = array( 'order_id' => (string) $order->get_id(), 'order_key' => 'wc_order_wrong' );
 $find  = new ReflectionMethod( \yangsheep\paynow\payment\handlers\YSOnsiteEndpoints::class, 'requested_order' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$find->setAccessible( true );
+}
 ok( '鑰匙不對', is_array( $find->invoke( null ) ) );
 $_POST = array();

@@ -126,6 +126,10 @@ final class YSPaymentApplier {
 		if ( YSAttempts::STATE_PAID === $attempt['state'] ) {
 			return self::money_state( $attempt );
 		}
+		// 過了繳費期限的，只有收到錢才需要再改。
+		if ( YSAttempts::STATE_EXPIRED === $attempt['state'] ) {
+			return self::is_paid( $order ) ? self::PAID : self::EXPIRED;
+		}
 
 		switch ( $result->state ) {
 			case YSPaymentResult::WAITING:
@@ -152,6 +156,7 @@ final class YSPaymentApplier {
 				// 元件說沒有付成而改回「可以付款」的，其實有送到。
 				if ( YSAttempts::STATE_NEW === $attempt['state'] && $attempt['sent'] ) {
 					$attempt['state'] = YSAttempts::STATE_SENT;
+					$order->update_meta_data( YSOrderMeta::PENDING, (string) $attempt['sent'] );
 					self::save( $order, $attempt );
 				}
 		}

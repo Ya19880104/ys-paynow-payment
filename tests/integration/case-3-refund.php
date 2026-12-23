@@ -1,6 +1,7 @@
 <?php
 // 退款：兩條路線、舊外掛收的款
 
+use yangsheep\paynow\payment\admin\YSOrderMetaBox;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\handlers\YSRefunds;
 use yangsheep\paynow\payment\utils\YSOrderLock;
@@ -147,7 +148,7 @@ YSRefunds::recheck( $order->get_id() );
 remove_action( 'woocommerce_create_refund', $fail );
 same( '告訴店家怎麼補登', array( array( 'done' ), 0.0, 1 ), array( $records( $order ), $refunded( $order ), notes( $order, '沒有登記成功' ) ) );
 ob_start();
-\yangsheep\paynow\payment\admin\YSOrderMetaBox::render( fresh( $order ) );
+YSOrderMetaBox::render( fresh( $order ) );
 ok( '訂單區塊有提醒', false !== strpos( ob_get_clean(), '還沒有登記' ) );
 $count = YSPaynowMock::count( 'refund' );
 $block = '還沒有確定結果';
@@ -155,6 +156,66 @@ same( '再退同樣或別的金額都先擋下，不會退兩次', array( true, 
 YSRefunds::recheck( $order->get_id() );
 same( '再按一次查詢就補上', array( 500.0, 1, $count ), array( $refunded( $order ), notes( $order, '已經補登' ), YSPaynowMock::count( 'refund' ) ) );
 same( '之後可以退別的金額', array( true, 800.0 ), array( $refund( $order, '300' ), $refunded( $order ) ) );
+
+title( '訂單上另外有不經 PayNow 的退款' );
+$by_hand = function ( $order, $amount ) {
+	wc_create_refund(
+		array(
+			'order_id' => $order->get_id(),
+			'amount'   => $amount,
+		)
+	);
+};
+$order = $paid_onsite();
+$by_hand( $order, '300' );
+$lose( $order, '300' );
+YSRefunds::recheck( $order->get_id() );
+same( '先前退過同樣的金額：照樣補登這一筆', array( 600.0, 1 ), array( $refunded( $order ), notes( $order, '已經補登' ) ) );
+YSRefunds::recheck( $order->get_id() );
+same( '再查不重複補登', 600.0, $refunded( $order ) );
+$order = $paid_onsite();
+$lose( $order, '300' );
+$by_hand( $order, '500' );
+YSRefunds::recheck( $order->get_id() );
+same( '等結果時又退了別的金額：照樣補登', 800.0, $refunded( $order ) );
+$order = $paid_onsite();
+$lose( $order, '1000' );
+$by_hand( $order, '500' );
+YSRefunds::recheck( $order->get_id() );
+same( '剩下的金額不夠補登：請店家核對', array( 500.0, 1 ), array( $refunded( $order ), notes( $order, '請核對總共退了多少' ) ) );
+same( '不再擋住之後的退款', true, $refund( $order, '100' ) );
+
+title( '店家到 PayNow 後台看過，自己回答有沒有退' );
+$order = $paid_onsite();
+$lose( $order, '300' );
+ob_start();
+YSOrderMetaBox::render( fresh( $order ) );
+$box = ob_get_clean();
+same( '兩個按鈕', array( true, true ), array( false !== strpos( $box, 'PayNow 已經退款' ), false !== strpos( $box, 'PayNow 沒有退款' ) ) );
+YSRefunds::settle( $order->get_id(), true );
+same( '有退：補登', array( array( 'done' ), 300.0, 1 ), array( $records( $order ), $refunded( $order ), notes( $order, '確認 PayNow 已經退款 NT$300' ) ) );
+YSPaynowMock::set( 'rules', array( 'refund' => 'down' ) );
+$refund( $order, '300' );
+YSPaynowMock::set( 'rules', array() );
+YSRefunds::recheck( $order->get_id() );
+same( '下一筆同金額：前一筆的紀錄不能當成答案', array( 'done', 'sent' ), $records( $order ) );
+YSRefunds::settle( $order->get_id(), false );
+same( '沒有退：可以再退', array( array( 'done', 'refused' ), 300.0, true ), array( $records( $order ), $refunded( $order ), $refund( $order, '300' ) ) );
+$count = count( $records( $order ) );
+YSRefunds::settle( $order->get_id(), true );
+same( '沒有待確認的退款時不做事', array( $count, 600.0 ), array( count( $records( $order ) ), $refunded( $order ) ) );
+
+title( '已付款訂單按「向 PayNow 查詢」' );
+$order = make_order( 'ys_paynow_credit' );
+$first = send_onsite( $order );
+YSPaynowMock::intent( $first['intent'], array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'amount' => 1250 ) ) );
+step( 'confirm', $order, array( 'attempt' => $first['key'], 'ended' => 'sure' ) );
+$second = send_onsite( $order );
+YSPaynowMock::succeed( $second['intent'] );
+step( 'confirm', $order, array( 'attempt' => $second['key'] ) );
+same( '沒有新的結果', 'none', YSOrderMetaBox::look_up( fresh( $order ) ) );
+$lose( $order, '300' );
+same( '之前刷卡失敗過，仍然說明退款有更新', array( 'refund', 300.0 ), array( YSOrderMetaBox::look_up( fresh( $order ) ), $refunded( $order ) ) );
 
 title( '退款列表裡有以前沒退成的同金額紀錄' );
 $add_row = function ( $order, $status ) {
@@ -253,6 +314,18 @@ same( '沒有送出，也不當成沒退', array( $count, array( 'sent' ) ), arr
 $set_query( $order, '3,0' );
 YSRefunds::recheck( $order->get_id() );
 same( '查到其實收下了：補登', array( $count, array( 'processing' ), 1250.0, 'refunded' ), array( YSPaynowMock::count( 'R_gp' ), $records( $order ), $refunded( $order ), fresh( $order )->get_status() ) );
+
+title( '跳轉付款退款：退過一筆之後，下一筆送出後斷線' );
+$order = $paid_redirect();
+$refund( $order, '500' );
+YSPaynowMock::set( 'rules', array( 'R_gp' => 'down' ) );
+$refund( $order, '300' );
+YSPaynowMock::set( 'rules', array() );
+$set_query( $order, '3,0' );
+YSRefunds::recheck( $order->get_id() );
+same( '分不出是哪一筆：維持不知道', array( array( 'processing', 'sent' ), 500.0 ), array( $records( $order ), $refunded( $order ) ) );
+YSRefunds::settle( $order->get_id(), true );
+same( '店家回答有退：補登', array( array( 'processing', 'done' ), 800.0 ), array( $records( $order ), $refunded( $order ) ) );
 
 title( '跳轉付款退款：連不到 PayNow' );
 $order = $paid_redirect();

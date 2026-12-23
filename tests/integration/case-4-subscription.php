@@ -19,7 +19,7 @@ $subscribe = function ( $user, $total = 300 ) use ( $gateway ) {
 			'customer_id'      => $user,
 			'billing_period'   => 'month',
 			'billing_interval' => 1,
-			'start_date'       => gmdate( 'Y-m-d H:i:s' ),
+			'start_date'       => gmdate( 'Y-m-d H:i:s', time() - HOUR_IN_SECONDS ),
 		)
 	);
 	$fee = new WC_Order_Item_Fee();
@@ -36,8 +36,11 @@ $subscribe = function ( $user, $total = 300 ) use ( $gateway ) {
 	return array( $order, $subscription );
 };
 $renew = function ( $subscription ) {
+	static $second = 0;
 	$order = wcs_create_renewal_order( wcs_get_subscription( $subscription->get_id() ) );
 	$GLOBALS['pnp']['orders'][] = $order->get_id();
+	// 訂閱外掛用建立時間找最後一期；測試會在同一秒建立好幾期，所以錯開。
+	$order->set_date_created( time() - 1000 + ++$second );
 	$order->set_payment_method( WC()->payment_gateways()->payment_gateways()['ys_paynow_credit_subscription'] );
 	$order->save();
 	return $order;

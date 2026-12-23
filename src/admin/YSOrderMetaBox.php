@@ -128,7 +128,7 @@ final class YSOrderMetaBox {
 	}
 
 	/**
-	 * 「向 PayNow 查詢」：還沒有結果的付款與退款都查一次
+	 * 按下「向 PayNow 查詢」
 	 */
 	public static function recheck() {
 		$order_id = isset( $_GET['order_id'] ) ? absint( $_GET['order_id'] ) : 0;
@@ -138,35 +138,56 @@ final class YSOrderMetaBox {
 			wp_die( esc_html__( '找不到訂單，或權限不足。', 'ys-paynow-payment' ), '', array( 'response' => 403 ) );
 		}
 
-		$outcome = 'none';
 		try {
-			// 舊外掛送出的付款沒有紀錄，先補一筆才查得到。
-			if ( ! YSAttempts::all( $order ) && ! YSPaymentApplier::is_paid( $order ) && YSRedirectGateway::knows( $order->get_payment_method() ) ) {
-				$order = YSAttempts::adopt( $order );
-			}
-			$open = array_filter(
-				YSAttempts::all( $order ),
-				function ( $attempt ) {
-					return $attempt['sent'] && YSAttempts::STATE_PAID !== $attempt['state'];
-				}
-			);
-			foreach ( array_reverse( array_slice( $open, -3, null, true ) ) as $attempt ) {
-				$outcome = YSRecheck::check( $order_id, $attempt, 'admin' );
-				if ( in_array( $outcome, array_merge( YSPaymentApplier::MONEY_IN, array( YSPaymentApplier::UNKNOWN ) ), true ) ) {
-					break;
-				}
-			}
-			$before = YSRefunds::all( YSOrderLock::fresh( $order_id ) );
-			YSRefunds::recheck( $order_id );
-			if ( 'none' === $outcome && YSRefunds::all( YSOrderLock::fresh( $order_id ) ) !== $before ) {
-				$outcome = 'refund';
-			}
+			$outcome = self::look_up( $order );
 		} catch ( YSLockBusyException $e ) {
 			$outcome = YSPaymentApplier::UNKNOWN;
 		}
 
 		wp_safe_redirect( add_query_arg( 'ys_paynow_checked', $outcome, $order->get_edit_order_url() ) );
 		exit;
+	}
+
+	/**
+	 * 還沒有結果的付款與退款都向 PayNow 查一次
+	 *
+	 * @param \WC_Order $order 訂單。
+	 * @return string 要告訴店家哪一個結果：收到錢的優先，其次是最新的一筆付款；都沒有變動時，看退款有沒有更新。
+	 */
+	public static function look_up( $order ): string {
+		$order_id = $order->get_id();
+		$was_paid = YSPaymentApplier::is_paid( $order );
+
+		// 舊外掛送出的付款沒有紀錄，先補一筆才查得到。
+		if ( ! $was_paid && ! YSAttempts::all( $order ) && YSRedirectGateway::knows( $order->get_payment_method() ) ) {
+			$order = YSAttempts::adopt( $order );
+		}
+		$open = array_filter(
+			YSAttempts::all( $order ),
+			function ( $attempt ) {
+				return $attempt['sent'] && YSAttempts::STATE_PAID !== $attempt['state'];
+			}
+		);
+
+		$outcome = 'none';
+		foreach ( array_reverse( array_slice( $open, -3, null, true ) ) as $attempt ) {
+			$seen = YSRecheck::check( $order_id, $attempt, 'admin' );
+			if ( $was_paid && YSPaymentApplier::PAID === $seen ) {
+				continue; // 訂單本來就付清了，這一筆沒有新的結果。
+			}
+			if ( YSPaymentApplier::UNKNOWN === $seen || in_array( $seen, YSPaymentApplier::MONEY_IN, true ) ) {
+				$outcome = $seen;
+				break;
+			}
+			$outcome = 'none' === $outcome ? $seen : $outcome;
+		}
+
+		$before = YSRefunds::all( YSOrderLock::fresh( $order_id ) );
+		YSRefunds::recheck( $order_id );
+		if ( 'none' === $outcome && YSRefunds::all( YSOrderLock::fresh( $order_id ) ) !== $before ) {
+			$outcome = 'refund';
+		}
+		return $outcome;
 	}
 
 	/*
@@ -267,9 +288,9 @@ final class YSOrderMetaBox {
 			echo '<p class="ys-paynow-alert">' . esc_html__( 'PayNow 收下了一筆退款，但 WooCommerce 還沒有登記。請按下面的「向 PayNow 查詢」補登，不要再退一次。', 'ys-paynow-payment' ) . '</p>';
 		}
 		if ( YSRefunds::unresolved( $order ) ) {
-			$url = wp_nonce_url( admin_url( 'admin-post.php?action=ys_paynow_refund_release&order_id=' . $order->get_id() ), 'ys_paynow_refund_release_' . $order->get_id() );
-			echo '<p class="ys-paynow-alert">' . esc_html__( '有一筆退款不知道結果，這段期間不會再送出退款。請到 PayNow 後台確認；確定沒有那筆退款，再按「解除」。', 'ys-paynow-payment' ) . '</p>';
-			echo '<p><a class="button" href="' . esc_url( $url ) . '">' . esc_html__( '解除', 'ys-paynow-payment' ) . '</a></p>';
+			$url = wp_nonce_url( admin_url( 'admin-post.php?action=' . YSRefunds::ANSWER . '&order_id=' . $order->get_id() ), YSRefunds::ANSWER . '_' . $order->get_id() );
+			echo '<p class="ys-paynow-alert">' . esc_html__( '有一筆退款不知道結果，這段期間不會再送出退款。請先按下面的「向 PayNow 查詢」；還是沒有結果，就到 PayNow 後台看有沒有這筆退款，再按：', 'ys-paynow-payment' ) . '</p>';
+			echo '<p><a class="button" href="' . esc_url( $url . '&refunded=1' ) . '">' . esc_html__( 'PayNow 已經退款', 'ys-paynow-payment' ) . '</a> <a class="button" href="' . esc_url( $url ) . '">' . esc_html__( 'PayNow 沒有退款', 'ys-paynow-payment' ) . '</a></p>';
 		}
 	}
 
@@ -332,6 +353,9 @@ final class YSOrderMetaBox {
 	 * @param array $attempt 付款。
 	 */
 	private static function state_name( array $attempt ): string {
+		if ( YSAttempts::STATE_NEW === $attempt['state'] && $attempt['sent'] ) {
+			return __( '送出過，沒有付成', 'ys-paynow-payment' );
+		}
 		$flags = array(
 			YSPaymentApplier::DUPLICATE => __( '重複付款', 'ys-paynow-payment' ),
 			YSPaymentApplier::REVIEW    => __( '收到款項，待核對', 'ys-paynow-payment' ),

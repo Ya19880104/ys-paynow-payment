@@ -130,6 +130,10 @@ function mails_about( $order ) {
 function send_onsite( $order, array $post = array() ) {
 	$ready = step( 'prepare', $order, $post );
 	same( '準備付款', true, $ready['ok'] ?? $ready );
+	if ( empty( $ready['ok'] ) ) {
+		$now = fresh( $order );
+		echo '    訂單 ', $order->get_id(), '：', wp_json_encode( array( $now->get_status(), $now->get_total(), $now->get_payment_method() ) ), "\n";
+	}
 	$check = step( 'check', $order, array( 'attempt' => $ready['attempt'] ?? '' ) + $post );
 	same( '付款前檢查', array( 'ok' => true ), $check );
 	return attempt( $order, $ready['attempt'] );
@@ -236,5 +240,9 @@ try {
 		}
 		wp_delete_user( $id );
 	}
+}
+// 好幾組同時跑時，資料庫偶爾會因為互相等待而拒絕寫入；印出來才分得出是測試環境還是外掛的問題。
+foreach ( array_slice( $GLOBALS['EZSQL_ERROR'] ?? array(), 0, 5 ) as $error ) {
+	echo '資料庫錯誤：', $error['error_str'], ' ← ', substr( preg_replace( '/\s+/', ' ', $error['query'] ), 0, 160 ), "\n";
 }
 echo \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ? '新版訂單儲存' : '舊版訂單儲存', '，整合測試：', $GLOBALS['pnp']['pass'], ' 通過，', $GLOBALS['pnp']['fail'], " 失敗\n";
