@@ -1,7 +1,6 @@
 // 結帳頁、區塊結帳、我的帳號
 const { BASE, DOING, run } = require('./lib.js');
 const FAILED = { status: 'draft', payment: { status: 'Failed', amount: 45, meta: { respCode: '51' } } };
-const BLOCK = BASE + '/?page_id=38062';
 const idle = (p) => p.waitForFunction(() => !document.querySelector('.blockUI') && (!window.jQuery || !window.jQuery.active), null, { timeout: 30000 });
 
 async function member(c) {
@@ -36,7 +35,7 @@ async function place(c) {
 const orderId = (url) => (url.match(/order-received\/(\d+)/) || url.match(/order-pay\/(\d+)/) || [])[1];
 async function block(c, method) {
 	const p = c.page;
-	await p.goto(BLOCK);
+	await p.goto((await c.tool('page')).url);
 	await p.locator(`#radio-control-wc-payment-method-options-${method}`).waitFor({ state: 'attached', timeout: 40000 });
 	for (const [id, value] of Object.entries({ first_name: '測試', last_name: '王', address_1: '測試路 1 號', city: '台北市', postcode: '100', phone: '0912345678', state: '台北市' })) {
 		const field = p.locator('#billing-' + id);

@@ -8,6 +8,7 @@
  * ?ys_pnp_tool=age     讓最近一次付款看起來是好一陣子以前送出的
  * ?ys_pnp_tool=method  直接換掉訂單的付款方式（模擬區塊結帳存草稿時蓋掉）
  * ?ys_pnp_tool=sdk     假的刷卡元件
+ * ?ys_pnp_tool=page    區塊結帳測試頁的網址；還沒有就建立一頁私人的
  * ?ys_pnp_tool=user    建立測試會員
  * ?ys_pnp_tool=login   以測試帳號登入；再帶 ys_pnp_admin 這個 cookie，就能看後台畫面
  * ?ys_pnp_tool=email   看一封訂單信的內容
@@ -116,6 +117,21 @@ add_action(
 			header( 'Content-Type: text/javascript; charset=utf-8' );
 			readfile( __DIR__ . '/fake-sdk.js' );
 			exit;
+		}
+
+		if ( 'page' === $tool ) {
+			global $wpdb;
+			$wpdb->get_var( "SELECT GET_LOCK('ys_pnp_page', 10)" ); // 好幾組同時跑時只建立一頁
+			$page = (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_type='page' AND post_name='pnp-test-block-checkout'" );
+			if ( ! $page ) {
+				$html = new ReflectionMethod( 'WC_Install', 'get_checkout_block_content' );
+				if ( PHP_VERSION_ID < 80100 ) {
+					$html->setAccessible( true );
+				}
+				kses_remove_filters();
+				$page = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'private', 'post_title' => 'PNP TEST block checkout', 'post_name' => 'pnp-test-block-checkout', 'post_content' => wp_slash( $html->invoke( null ) ) ) );
+			}
+			wp_send_json( array( 'url' => home_url( '/?page_id=' . $page ) ) );
 		}
 
 		if ( 'user' === $tool ) {
