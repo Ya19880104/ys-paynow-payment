@@ -18,6 +18,7 @@ use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSLockBusyException;
 use yangsheep\paynow\payment\utils\YSOptions;
 use yangsheep\paynow\payment\utils\YSOrderLock;
+use yangsheep\paynow\payment\utils\YSOrderMeta;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -202,7 +203,9 @@ final class YSRedirectGateway extends \WC_Payment_Gateway {
 			)
 		);
 		YSAttempts::mark_sent( $order, $attempt );
-		$order->save();
+		if ( ! YSOrderLock::save_sent( $order, YSOrderMeta::ATTEMPTS, $attempt['key'] ) ) {
+			return new \WP_Error( 'not_saved', __( '網站忙碌中，還沒有送出付款，請重新整理再試一次。', 'ys-paynow-payment' ) );
+		}
 
 		$fields = array(
 			'WebNo'         => YSOptions::web_no(),

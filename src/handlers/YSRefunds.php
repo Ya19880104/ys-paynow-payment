@@ -123,7 +123,7 @@ final class YSRefunds {
 
 		$id = strtolower( bin2hex( random_bytes( 5 ) ) );
 		if ( ! self::reserve( $order_id, $id, $paid, $whole ) ) {
-			return self::error( __( '這張訂單正在處理另一筆退款，請稍後再試。', 'ys-paynow-payment' ) );
+			return self::error( __( '這張訂單正在處理別的動作，還沒有送出退款，請稍後再試。', 'ys-paynow-payment' ) );
 		}
 
 		$answer = self::send( $paid, $whole, '' !== trim( $reason ) ? trim( $reason ) : __( '店家退款', 'ys-paynow-payment' ), $bank );
@@ -182,8 +182,7 @@ final class YSRefunds {
 							'time'   => time(),
 						)
 					);
-					$order->save();
-					return true;
+					return YSOrderLock::save_sent( $order, YSOrderMeta::REFUNDS, $id );
 				}
 			);
 		} catch ( YSLockBusyException $e ) {

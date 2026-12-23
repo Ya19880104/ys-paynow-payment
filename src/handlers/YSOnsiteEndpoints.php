@@ -20,6 +20,7 @@ use yangsheep\paynow\payment\utils\YSLockBusyException;
 use yangsheep\paynow\payment\utils\YSLogger;
 use yangsheep\paynow\payment\utils\YSOptions;
 use yangsheep\paynow\payment\utils\YSOrderLock;
+use yangsheep\paynow\payment\utils\YSOrderMeta;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -197,8 +198,7 @@ final class YSOnsiteEndpoints {
 				}
 
 				YSAttempts::mark_sent( $order, $attempt );
-				$order->save();
-				return 'ok';
+				return YSOrderLock::save_sent( $order, YSOrderMeta::ATTEMPTS, $key ) ? 'ok' : 'reload';
 			}
 		);
 

@@ -230,7 +230,7 @@ final class YSSubscriptions {
 	 * @param \WC_Order   $order 續訂訂單。
 	 * @param YSCardToken $card  卡片。
 	 * @param int         $since 開始處理這一期的時間。
-	 * @return array{0:string,1:string} 結果、原因；stop＝不是卡片的問題，不用試下一張；offline＝連不到 PayNow，還沒有扣款；busy＝別人先送出了付款。
+	 * @return array{0:string,1:string} 結果、原因；stop＝不是卡片的問題，不用試下一張；offline＝連不到 PayNow，還沒有扣款；busy＝別人先送出了付款，或紀錄沒有存到。
 	 */
 	private static function charge( $order, YSCardToken $card, int $since ): array {
 		$opened = self::gateway()->create_payment( $order, $card->get_customer(), true );
@@ -243,13 +243,13 @@ final class YSSubscriptions {
 		$attempt  = YSOrderLock::run(
 			$order_id,
 			function ( $order ) use ( $opened, $since ) {
-				// 建立付款要花時間，這段時間客人可能自己付了，或另一個排程也在扣。
-				if ( YSPaymentApplier::is_paid( $order ) || YSAttempts::sent_since( $order, $since ) ) {
+				// 建立付款要花時間，這段時間客人可能自己付了，或另一個排程也在扣；紀錄沒有存到資料庫也不能扣。
+				$attempt = YSAttempts::get( $order, $opened['key'] );
+				if ( ! $attempt || YSPaymentApplier::is_paid( $order ) || YSAttempts::sent_since( $order, $since ) ) {
 					return null;
 				}
-				$attempt = YSAttempts::mark_sent( $order, YSAttempts::get( $order, $opened['key'] ) );
-				$order->save();
-				return $attempt;
+				$attempt = YSAttempts::mark_sent( $order, $attempt );
+				return YSOrderLock::save_sent( $order, YSOrderMeta::ATTEMPTS, $attempt['key'] ) ? $attempt : null;
 			}
 		);
 		if ( ! $attempt ) {

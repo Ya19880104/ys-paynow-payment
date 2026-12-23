@@ -85,6 +85,27 @@ final class YSOrderLock {
 	}
 
 	/**
+	 * 存檔，並確認「已送出」的紀錄真的寫進資料庫
+	 *
+	 * WooCommerce 存檔時遇到資料庫錯誤（例如忙碌時互相等待而被拒絕）不會回報。
+	 * 付款或退款的紀錄沒有存到就不能送出，否則錢會對不到訂單。
+	 *
+	 * @param \WC_Order $order 訂單。
+	 * @param string    $name  訂單欄位。
+	 * @param string    $key   哪一筆。
+	 */
+	public static function save_sent( $order, string $name, string $key ): bool {
+		$order->save();
+		$saved = self::fresh( $order->get_id() );
+		$list  = $saved ? $saved->get_meta( $name ) : array();
+		if ( is_array( $list ) && 'sent' === ( $list[ $key ]['state'] ?? '' ) ) {
+			return true;
+		}
+		YSLogger::warning( '資料庫沒有存到紀錄，這次不送出', array( 'order' => $order->get_id(), 'attempt' => $key ) );
+		return false;
+	}
+
+	/**
 	 * 取得資料庫鎖
 	 *
 	 * @param int $order_id 訂單編號。

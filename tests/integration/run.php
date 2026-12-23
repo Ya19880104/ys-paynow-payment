@@ -179,6 +179,21 @@ function hold_lock( $order ) {
 	same( '別人先拿到鎖', '1', $other->get_var( $other->prepare( 'SELECT GET_LOCK(%s, 1)', $name->invoke( null, $order->get_id() ) ) ) );
 	return $other;
 }
+/** 執行期間，內容符合的寫入都會被資料庫拒絕 */
+function broken_db( $pattern, callable $run ) {
+	global $wpdb;
+	$break = function ( $query ) use ( $pattern ) {
+		return preg_match( '/^\s*(INSERT|UPDATE)\b/i', $query ) && preg_match( $pattern, $query ) ? 'SELECT * FROM ys_pnp_broken' : $query;
+	};
+	$quiet = $wpdb->suppress_errors( true );
+	add_filter( 'query', $break );
+	try {
+		return $run();
+	} finally {
+		remove_filter( 'query', $break );
+		$wpdb->suppress_errors( $quiet );
+	}
+}
 function on_plan( $hook, array $args ) {
 	return count(
 		as_get_scheduled_actions(
@@ -243,7 +258,13 @@ try {
 	}
 }
 // 好幾組同時跑時，資料庫偶爾會因為互相等待而拒絕寫入；印出來才分得出是測試環境還是外掛的問題。
-foreach ( array_slice( $GLOBALS['EZSQL_ERROR'] ?? array(), 0, 5 ) as $error ) {
+$errors = array_filter(
+	$GLOBALS['EZSQL_ERROR'] ?? array(),
+	function ( $error ) {
+		return false === strpos( $error['query'], 'ys_pnp_broken' );
+	}
+);
+foreach ( array_slice( $errors, 0, 5 ) as $error ) {
 	echo '資料庫錯誤：', $error['error_str'], ' ← ', substr( preg_replace( '/\s+/', ' ', $error['query'] ), 0, 160 ), "\n";
 }
 echo \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ? '新版訂單儲存' : '舊版訂單儲存', '，整合測試：', $GLOBALS['pnp']['pass'], ' 通過，', $GLOBALS['pnp']['fail'], " 失敗\n";

@@ -85,6 +85,22 @@ $count = YSPaynowMock::count( 'charge' );
 $charge( $renewal );
 same( '同一期再觸發不會再扣', $count, YSPaynowMock::count( 'charge' ) );
 
+title( '續扣：資料庫沒有存到付款紀錄（WooCommerce 不會回報）' );
+foreach ( array( '建立付款時' => '/' . YSOrderMeta::ATTEMPTS . '/', '送出扣款前' => '/^\s*UPDATE\b.*' . YSOrderMeta::ATTEMPTS . '/is' ) as $when => $pattern ) {
+	$renewal = $renew( $subscription );
+	$count   = YSPaynowMock::count( 'charge' );
+	broken_db(
+		$pattern,
+		function () use ( $charge, $renewal ) {
+			$charge( $renewal );
+		}
+	);
+	same( $when . '：不扣款，晚點再扣', array( $count, 'pending', 1 ), array( YSPaynowMock::count( 'charge' ), fresh( $renewal )->get_status(), on_plan( YSSubscriptions::RETRY, array( $renewal->get_id() ) ) ) );
+	YSPaynowMock::set( 'charge', array( 'success' ) );
+	YSSubscriptions::charge_later( $renewal->get_id() );
+	same( $when . '：後來扣到', array( $count + 1, 'processing' ), array( YSPaynowMock::count( 'charge' ), fresh( $renewal )->get_status() ) );
+}
+
 title( '續扣：扣到了但沒有收到回應' );
 $renewal = $renew( $subscription );
 YSPaynowMock::set( 'charge', array( 'paid_but_timeout' ) );
