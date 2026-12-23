@@ -231,7 +231,7 @@ final class YSRecheck {
 	 *
 	 * @param array $attempt 這一次付款。
 	 */
-	private static function query( array $attempt ): YSPaymentResult {
+	public static function query( array $attempt ): YSPaymentResult {
 		if ( YSAttempts::ONSITE === $attempt['route'] ) {
 			return YSIntentReader::query( $attempt['intent'], $attempt['env'] );
 		}

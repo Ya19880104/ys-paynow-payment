@@ -187,7 +187,16 @@ add_action(
 		}
 
 		if ( 'age' === $tool ) {
-			$order            = YSOrderLock::fresh( absint( $in['id'] ) );
+			$order = YSOrderLock::fresh( absint( $in['id'] ) );
+			if ( ! empty( $in['refund'] ) ) {
+				$list = YSRefunds::all( $order );
+				foreach ( $list as $id => $record ) {
+					$list[ $id ]['time'] -= absint( $in['seconds'] );
+				}
+				$order->update_meta_data( YSOrderMeta::REFUNDS, $list );
+				$order->save();
+				wp_send_json( $list );
+			}
 			$attempt          = YSAttempts::latest( $order );
 			$attempt['sent'] -= absint( $in['seconds'] );
 			YSAttempts::put( $order, $attempt );

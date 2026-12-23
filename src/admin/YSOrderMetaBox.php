@@ -9,6 +9,7 @@
 
 namespace yangsheep\paynow\payment\admin;
 
+use yangsheep\paynow\payment\api\YSPaymentResult;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\frontend\YSOrderDisplay;
 use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
@@ -169,11 +170,21 @@ final class YSOrderMetaBox {
 			}
 		);
 
+		// 訂單本來就收到錢了（已付清，或等店家核對），這幾種代表另外那一筆沒有新的結果。
+		$nothing = $was_paid ? array( YSPaymentApplier::PAID ) : array();
+		if ( ! $was_paid && YSAttempts::paid( $order ) ) {
+			$nothing = array( YSPaymentApplier::UNPAID, YSPaymentApplier::FAILED, YSPaymentApplier::EXPIRED );
+		}
+
 		$outcome = 'none';
 		foreach ( array_reverse( array_slice( $open, -3, null, true ) ) as $attempt ) {
-			$seen = YSRecheck::check( $order_id, $attempt, 'admin' );
-			if ( $was_paid && YSPaymentApplier::PAID === $seen ) {
-				continue; // 訂單本來就付清了，這一筆沒有新的結果。
+			$result = YSRecheck::query( $attempt );
+			$seen   = YSPaymentApplier::apply( $order_id, $attempt['key'], $result, 'admin' );
+			if ( $result->is( YSPaymentResult::UNKNOWN ) ) {
+				$seen = YSPaymentApplier::UNKNOWN;
+			}
+			if ( in_array( $seen, $nothing, true ) ) {
+				continue;
 			}
 			if ( YSPaymentApplier::UNKNOWN === $seen || in_array( $seen, YSPaymentApplier::MONEY_IN, true ) ) {
 				$outcome = $seen;
@@ -184,8 +195,11 @@ final class YSOrderMetaBox {
 
 		$before = YSRefunds::all( YSOrderLock::fresh( $order_id ) );
 		YSRefunds::recheck( $order_id );
-		if ( 'none' === $outcome && YSRefunds::all( YSOrderLock::fresh( $order_id ) ) !== $before ) {
+		$order = YSOrderLock::fresh( $order_id );
+		if ( 'none' === $outcome && YSRefunds::all( $order ) !== $before ) {
 			$outcome = 'refund';
+		} elseif ( 'none' === $outcome && YSRefunds::unresolved( $order ) ) {
+			$outcome = YSPaymentApplier::UNKNOWN;
 		}
 		return $outcome;
 	}
@@ -287,9 +301,14 @@ final class YSOrderMetaBox {
 		if ( array_filter( $list, array( YSRefunds::class, 'needs_booking' ) ) ) {
 			echo '<p class="ys-paynow-alert">' . esc_html__( 'PayNow 收下了一筆退款，但 WooCommerce 還沒有登記。請按下面的「向 PayNow 查詢」補登，不要再退一次。', 'ys-paynow-payment' ) . '</p>';
 		}
-		if ( YSRefunds::unresolved( $order ) ) {
-			$url = wp_nonce_url( admin_url( 'admin-post.php?action=' . YSRefunds::ANSWER . '&order_id=' . $order->get_id() ), YSRefunds::ANSWER . '_' . $order->get_id() );
-			echo '<p class="ys-paynow-alert">' . esc_html__( '有一筆退款不知道結果，這段期間不會再送出退款。請先按下面的「向 PayNow 查詢」；還是沒有結果，就到 PayNow 後台看有沒有這筆退款，再按：', 'ys-paynow-payment' ) . '</p>';
+		$open = YSRefunds::unresolved( $order );
+		if ( $open && ! YSRefunds::is_answerable( $open ) ) {
+			echo '<p class="ys-paynow-alert">' . esc_html__( '有一筆退款不知道結果，這段期間不會再送出退款。請按下面的「向 PayNow 查詢」；還是沒有結果，過三分鐘再重新整理這一頁，會請你回答有沒有退。', 'ys-paynow-payment' ) . '</p>';
+		} elseif ( $open ) {
+			$name = YSRefunds::ANSWER . '_' . $order->get_id() . '_' . $open['id'];
+			$url  = wp_nonce_url( admin_url( 'admin-post.php?action=' . YSRefunds::ANSWER . '&order_id=' . $order->get_id() . '&refund=' . $open['id'] ), $name );
+			/* translators: %s: amount */
+			echo '<p class="ys-paynow-alert">' . esc_html( sprintf( __( '退款 NT$%s 不知道結果，這段期間不會再送出退款。請先按下面的「向 PayNow 查詢」；還是沒有結果，就到 PayNow 後台看有沒有這筆退款，再按：', 'ys-paynow-payment' ), number_format( (int) $open['amount'] ) ) ) . '</p>';
 			echo '<p class="ys-paynow-answers"><a class="button" href="' . esc_url( $url . '&refunded=1' ) . '">' . esc_html__( 'PayNow 已經退款', 'ys-paynow-payment' ) . '</a> <a class="button" href="' . esc_url( $url ) . '">' . esc_html__( 'PayNow 沒有退款', 'ys-paynow-payment' ) . '</a></p>';
 		}
 	}

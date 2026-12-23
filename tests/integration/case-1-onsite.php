@@ -312,6 +312,17 @@ same( '較早的其實有收到', array( Applier::PAID, 'processing' ), array( Y
 YSPaynowMock::succeed( $second['intent'] );
 same( '兩筆都收到', Applier::DUPLICATE, YSOrderMetaBox::look_up( fresh( $order ) ) );
 same( '都查完了', 'none', YSOrderMetaBox::look_up( fresh( $order ) ) );
+$order  = make_order( 'ys_paynow_credit' );
+$failed = array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'amount' => 1250 ) );
+$first  = send_onsite( $order );
+YSPaynowMock::intent( $first['intent'], $failed );
+step( 'confirm', $order, array( 'attempt' => $first['key'], 'ended' => 'sure' ) );
+$second = send_onsite( $order );
+YSPaynowMock::intent( $second['intent'], $failed );
+step( 'confirm', $order, array( 'attempt' => $second['key'], 'ended' => 'sure' ) );
+YSPaynowMock::succeed( $first['intent'], array( 'amount' => 1000 ) );
+same( '前一筆收到錢但金額不符', Applier::REVIEW, YSRecheck::check( $order->get_id(), attempt( $order, $first['key'] ), 'webhook' ) );
+same( '有一筆待核對時，不說沒有付款', array( 'none', 'on-hold' ), array( YSOrderMetaBox::look_up( fresh( $order ) ), fresh( $order )->get_status() ) );
 
 title( '虛擬帳號過期，但客人換了付款方式或已付別筆' );
 $wait_atm = function ( $order ) use ( $due ) {
