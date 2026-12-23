@@ -170,13 +170,45 @@ $old  = array(
 $fill( $old );
 same( '帶入四項', 4, Migration::run() );
 same( '帶入的內容', array( 'A123456789', 'p%41 w&d', 'sandbox', 'no', true ), $got() );
-same( '已經有值不再帶入', 0, Migration::run() );
+Migration::run();
+same( '再跑一次內容不變', array( 'A123456789', 'p%41 w&d', 'sandbox', 'no', true ), $got() );
+
+// 第一次帶入之後，店家又改了舊外掛（它還在收款）：接手時以現在的為準。
+$later = array(
+	'paynow_payment_trans_pwd'         => 'changed',
+	'paynow_payment_testmode_enabled'  => 'no',
+	'paynow_payment_debug_log_enabled' => 'yes',
+);
+$fill( $later + $GLOBALS['ys_test_options'] );
+Migration::run();
+same( '沒有自己改過就跟著更新，紀錄開關不動', array( 'A123456789', 'changed', 'production', 'no', true ), $got() );
+
+// 帶入之後，店家在新外掛改了其中一項：之後都照店家的。
+$fill( $old );
+Migration::run();
+Options::set( 'redirect_testmode', 'no' );
+$fill( $later + $GLOBALS['ys_test_options'] );
+Migration::run();
+same( '自己改過的不蓋掉', array( 'A123456789', 'p%41 w&d', 'production', 'no', true ), $got() );
+Migration::run( true );
+same( '重新帶入會覆蓋', array( 'A123456789', 'changed', 'production', 'yes', true ), $got() );
+
+$own = array(
+	'ys_paynow_payment_redirect_web_no'   => '28229955',
+	'ys_paynow_payment_redirect_password' => 'mine',
+);
+$fill( $own + $old );
+Migration::run();
+same( '自己填好的不蓋掉', array( '28229955', 'mine' ), array( Options::web_no(), Options::trans_password() ) );
 
 $fill( array( 'ys_paynow_payment_redirect_web_no' => '28229955' ) + $old );
 Migration::run();
-same( '不蓋掉已經填的', '28229955', Options::web_no() );
-Migration::run( true );
-same( '重新帶入會覆蓋', 'A123456789', Options::web_no() );
+same( '只填一半時整組用舊的，不混在一起', array( 'A123456789', 'p%41 w&d' ), array( Options::web_no(), Options::trans_password() ) );
+
+// 先裝新外掛、存過一次設定（沒有商家代號），舊外掛的設定後來才有。
+$fill( array( 'ys_paynow_payment_redirect_testmode' => 'yes', 'paynow_payment_testmode_enabled' => 'no' ) + $old );
+Migration::run();
+same( '還沒填商家代號時，環境跟著舊外掛', 'production', Options::redirect_env() );
 
 $fill( array( 'ys_paynow_payment_redirect_enabled' => 'no' ) + $old );
 Migration::run();

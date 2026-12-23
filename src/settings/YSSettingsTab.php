@@ -400,7 +400,7 @@ final class YSSettingsTab {
 		if ( $active || $has ) {
 			$this->open( __( '動作', 'ys-paynow-payment' ) );
 			if ( $active ) {
-				$this->row( '', __( '接手', 'ys-paynow-payment' ), $this->button( 'ys_paynow_take_over', __( '改由 YS PayNow Payment 接手', 'ys-paynow-payment' ), true ), __( '帶入設定並停用舊的 PayNow 金流。付款方式的名稱、開關、排序，以及 PayNow 後台的網址都不變。', 'ys-paynow-payment' ) );
+				$this->row( '', __( '接手', 'ys-paynow-payment' ), $this->button( 'ys_paynow_take_over', __( '改由 YS PayNow Payment 接手', 'ys-paynow-payment' ), true ), __( '用舊外掛現在的商家代號、交易密碼、環境接手（在本外掛自己改過的，照本外掛的），並停用舊的 PayNow 金流。付款方式的名稱、開關、排序，以及 PayNow 後台的網址都不變。', 'ys-paynow-payment' ) );
 			}
 			if ( $has ) {
 				$this->row( '', __( '重新帶入', 'ys-paynow-payment' ), $this->button( 'ys_paynow_migrate', __( '再帶入一次舊設定', 'ys-paynow-payment' ), false ), __( '用舊外掛現在的商家代號、交易密碼、環境覆蓋這裡的設定。', 'ys-paynow-payment' ) );

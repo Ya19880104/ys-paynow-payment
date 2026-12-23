@@ -29,6 +29,9 @@ final class YSLegacyMigration {
 	/** 轉移過的時間 */
 	const DONE = 'migrated_at';
 
+	/** 上次帶入的連線資料（只存指紋），用來分辨店家後來有沒有自己改過 */
+	const COPIED = 'migrated_copy';
+
 	/** 好用版擴充的 PayNow 金流開關 */
 	const WOOMP_SWITCH = 'wc_woomp_setting_paynow_gateway';
 
@@ -40,6 +43,11 @@ final class YSLegacyMigration {
 		if ( ! YSOptions::get( self::DONE ) ) {
 			add_action( 'init', array( __CLASS__, 'run' ), 1, 0 );
 		}
+		// 舊的停用那一刻再帶入一次：第一次帶入之後，店家可能又改過舊外掛的設定。
+		if ( defined( 'PAYNOW_BASENAME' ) ) {
+			add_action( 'deactivate_' . PAYNOW_BASENAME, array( __CLASS__, 'run' ), 10, 0 );
+		}
+		add_action( 'update_option_' . self::WOOMP_SWITCH, array( __CLASS__, 'run' ), 10, 0 );
 		add_action( 'admin_notices', array( __CLASS__, 'notice' ) );
 		add_action( 'admin_post_ys_paynow_take_over', array( __CLASS__, 'take_over' ) );
 		add_action( 'admin_post_ys_paynow_migrate', array( __CLASS__, 'migrate_again' ) );
@@ -54,15 +62,19 @@ final class YSLegacyMigration {
 	/**
 	 * 帶入舊設定
 	 *
-	 * @param bool $overwrite 已經有值時是否覆蓋。
+	 * 商家代號、交易密碼、環境是一組：店家在這裡自己改過的整組保留，沒改過的跟著舊外掛更新。
+	 *
+	 * @param bool $overwrite 自己改過的是否也覆蓋。
 	 * @return int 帶入幾項。
 	 */
 	public static function run( bool $overwrite = false ): int {
+		$is_own = ! $overwrite && YSOptions::redirect_ready() && self::fingerprint() !== YSOptions::get( self::COPIED );
 		$copied = 0;
 		foreach ( self::MAP as $old => $new ) {
 			// 舊外掛沒有存過測試模式時，實際連的是正式環境。
 			$value = get_option( $old, 'redirect_testmode' === $new && self::has_old_settings() ? 'no' : '' );
-			if ( ! is_string( $value ) || '' === trim( $value ) || ( ! $overwrite && '' !== (string) YSOptions::get( $new, '' ) ) ) {
+			$keep  = 'debug_log' === $new ? ! $overwrite && '' !== (string) YSOptions::get( $new, '' ) : $is_own;
+			if ( $keep || ! is_string( $value ) || '' === trim( $value ) ) {
 				continue;
 			}
 			YSOptions::set( $new, 'redirect_web_no' === $new ? strtoupper( trim( $value ) ) : $value );
@@ -72,8 +84,16 @@ final class YSLegacyMigration {
 		if ( $copied && YSOptions::redirect_ready() && ( $overwrite || '' === (string) YSOptions::get( 'redirect_enabled', '' ) ) ) {
 			YSOptions::set( 'redirect_enabled', 'yes' );
 		}
+		if ( ! $is_own ) {
+			YSOptions::set( self::COPIED, self::fingerprint() );
+		}
 		YSOptions::set( self::DONE, (string) time() );
 		return $copied;
+	}
+
+	/** 目前連線資料的指紋 */
+	private static function fingerprint(): string {
+		return hash( 'sha256', implode( "\n", array( YSOptions::web_no(), YSOptions::trans_password(), YSOptions::redirect_env() ) ) );
 	}
 
 	/** 舊外掛（或好用版擴充內建的 PayNow 金流）是否正在運作 */
@@ -87,11 +107,14 @@ final class YSLegacyMigration {
 	}
 
 	/**
-	 * 由新外掛接手：帶入設定，停用舊外掛
+	 * 由新外掛接手：帶入舊外掛現在的設定，打開跳轉付款，停用舊外掛
 	 */
 	public static function take_over() {
 		self::authorize( 'ys_paynow_take_over', 'activate_plugins' );
 		self::run();
+		if ( YSOptions::redirect_ready() ) {
+			YSOptions::set( 'redirect_enabled', 'yes' );
+		}
 
 		if ( defined( 'PAYNOW_BASENAME' ) && is_plugin_active( PAYNOW_BASENAME ) ) {
 			deactivate_plugins( PAYNOW_BASENAME );

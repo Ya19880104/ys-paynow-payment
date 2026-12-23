@@ -6,7 +6,7 @@
  * ys_pnp_old=woomp   好用版擴充內建的 PayNow 金流
  *
  * 啟用清單與舊設定都用過濾器改，資料庫不變；接手時記一個旗標，之後就當作已經停用。
- * 名稱後面加別的字（例如 plugin2），等於重新啟用一次。
+ * 名稱後面加別的字（例如 plugin2），等於重新啟用一次；最後一個字是 b，等於店家後來改過舊外掛的商家代號。
  *
  * @package yangsheep\paynow\payment
  */
@@ -15,7 +15,7 @@ defined( 'ABSPATH' ) || exit;
 
 ( function ( string $kind, string $flag ) {
 	$settings = array(
-		'paynow_payment_web_no'            => 'a123456789',
+		'paynow_payment_web_no'            => 'b' === substr( $kind, -1 ) ? 'b123456789' : 'a123456789',
 		'paynow_payment_trans_pwd'         => 'old%20pass+1',
 		'paynow_payment_testmode_enabled'  => 'yes',
 		'paynow_payment_debug_log_enabled' => 'yes',
