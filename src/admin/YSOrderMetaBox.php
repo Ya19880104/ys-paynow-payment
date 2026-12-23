@@ -77,7 +77,7 @@ final class YSOrderMetaBox {
 		self::summary( $order, $paid ? $paid : YSAttempts::latest( $order ) );
 		self::attempts( $order );
 		self::refunds( $order );
-		if ( $paid && YSRefunds::needs_bank( $paid ) ) {
+		if ( $paid && YSRefunds::needs_bank( $paid ) && $order->get_remaining_refund_amount() > 0 ) {
 			self::bank( $order );
 		}
 
@@ -156,7 +156,11 @@ final class YSOrderMetaBox {
 					break;
 				}
 			}
+			$before = YSRefunds::all( YSOrderLock::fresh( $order_id ) );
 			YSRefunds::recheck( $order_id );
+			if ( 'none' === $outcome && YSRefunds::all( YSOrderLock::fresh( $order_id ) ) !== $before ) {
+				$outcome = 'refund';
+			}
 		} catch ( YSLockBusyException $e ) {
 			$outcome = YSPaymentApplier::UNKNOWN;
 		}
@@ -307,7 +311,8 @@ final class YSOrderMetaBox {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 只決定顯示哪一句話。
 		$outcome = isset( $_GET['ys_paynow_checked'] ) ? sanitize_key( $_GET['ys_paynow_checked'] ) : '';
 		$texts   = array(
-			'none'                       => __( '已查詢，沒有需要更新的付款。', 'ys-paynow-payment' ),
+			'none'                       => __( '已查詢，沒有需要更新的資料。', 'ys-paynow-payment' ),
+			'refund'                     => __( '已查詢，退款進度已更新。', 'ys-paynow-payment' ),
 			YSPaymentApplier::PAID       => __( '已查詢：付款成功。', 'ys-paynow-payment' ),
 			YSPaymentApplier::DUPLICATE  => __( '已查詢：收到付款，但這張訂單之前已經付清，請看訂單備註。', 'ys-paynow-payment' ),
 			YSPaymentApplier::REVIEW     => __( '已查詢：收到付款，但需要你核對，請看訂單備註。', 'ys-paynow-payment' ),
