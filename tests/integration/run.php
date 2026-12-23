@@ -16,6 +16,7 @@ use yangsheep\paynow\payment\subscription\YSSubscriptions;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSOrderLock;
 
+require_once __DIR__ . '/erase.php';
 if ( ! class_exists( 'YSPaynowMock', false ) || ! defined( 'WP_CLI' ) ) {
 	echo "沒有載入假的 PayNow，停止。\n";
 	return;
@@ -231,7 +232,7 @@ try {
 			}
 		}
 		as_unschedule_all_actions( YSSubscriptions::RETRY, array( $id ), YSRecheck::GROUP );
-		$order->delete( true );
+		ys_pnp_erase( $order );
 	}
 	require_once ABSPATH . 'wp-admin/includes/user.php';
 	foreach ( $GLOBALS['pnp']['users'] as $id ) {

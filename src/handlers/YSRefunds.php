@@ -32,7 +32,7 @@ final class YSRefunds {
 	/** 處理中的退款幾秒後查：10 分、1 小時、6 小時、1 天、3 天、7 天 */
 	const STEPS = array( 600, 3600, 21600, 86400, 259200, 604800 );
 
-	/** 送出後幾秒內可能還在等 PayNow 回應，過了才請店家回答有沒有退 */
+	/** 送出後幾秒內可能還在等 PayNow 回應：過了才請店家回答有沒有退，才判斷 WooCommerce 有沒有登記 */
 	const ANSWER_AFTER = 180;
 
 	const SENT       = 'sent';        // 送出了，不知道結果
@@ -288,10 +288,15 @@ final class YSRefunds {
 				if ( ! $record || ! self::needs_booking( $record ) ) {
 					return;
 				}
+				// 同金額的退款比送出時少，代表這一筆沒有登記，店家也還沒有自己補登。
+				$is_missing = self::count_booked( $order, (int) $record['amount'] ) < $record['same'];
+				// 送出的那個請求逾時後，WooCommerce 才會刪掉它先建好的退款；剛送出時還在，不代表已經登記，晚一點再判斷。
+				if ( ! $is_missing && time() - (int) $record['time'] < self::ANSWER_AFTER ) {
+					return;
+				}
 				/* translators: %s: amount */
 				$note = __( '退款 NT$%s 確定有送到，不用再退一次。', 'ys-paynow-payment' );
-				// 同金額的退款比送出時少，代表這一筆沒有登記，店家也還沒有自己補登。
-				if ( self::count_booked( $order, (int) $record['amount'] ) < $record['same'] ) {
+				if ( $is_missing ) {
 					$done = wc_create_refund(
 						array(
 							'order_id' => $order_id,

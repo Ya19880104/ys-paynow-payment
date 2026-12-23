@@ -18,6 +18,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/erase.php';
+
 use yangsheep\paynow\payment\handlers\YSRefunds;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSOrderLock;
@@ -256,9 +258,9 @@ add_action(
 			$count = 0;
 			foreach ( wc_get_orders( array( 'limit' => 200, 'meta_key' => '_ys_pnp_test', 'meta_compare' => 'EXISTS', 'type' => 'shop_order' ) ) as $order ) {
 				foreach ( function_exists( 'wcs_get_subscriptions_for_order' ) ? wcs_get_subscriptions_for_order( $order, array( 'order_type' => 'any' ) ) : array() as $subscription ) {
-					$subscription->delete( true );
+					ys_pnp_erase( $subscription );
 				}
-				$order->delete( true );
+				ys_pnp_erase( $order );
 				++$count;
 			}
 			require_once ABSPATH . 'wp-admin/includes/user.php';

@@ -279,15 +279,22 @@ const cases = {
 	},
 	takeover: (c) => takeOver(c, 'plugin'),
 	takewoomp: (c) => takeOver(c, 'woomp'),
-	takemanual: (c) => takeOver(c, 'plugin', true),
+	takemanual: (c) => takeOver(c, 'plugin', { stop: true }),
+	takegone: (c) => takeOver(c, 'woomp', { gone: true }),
 };
 
 /** 舊的 PayNow 金流還在運作 → 自動帶入設定 → 按一下接手 → 再帶入一次 → 退回舊的 */
-async function takeOver(c, kind, stop = false) {
+const SANDBOX_TEXT = '目前是測試環境，不會真的收款';
+async function takeOver(c, kind, { stop = false, gone = false } = {}) {
 	const mark = kind + String(Date.now()).slice(-6); // 每次都當作第一次啟用
 	const old = (value) => c.ctx.addCookies([{ name: 'ys_pnp_old', value, url: BASE }]);
 	const [p] = await admin(c, { cookies: { ys_pnp_old: mark } });
 	const png = (name) => p.screenshot({ path: shotFile(name + '-' + kind), fullPage: true, animations: 'disabled' });
+	const sandbox = async (how) => {
+		await p.goto(ADMIN + 'plugins.php', { waitUntil: 'domcontentloaded' });
+		c.same(how + '：接手後是測試環境，外掛頁有提醒', 1, await p.locator('.notice', { hasText: SANDBOX_TEXT }).count());
+		await c.shot('legacy-sandbox-' + kind);
+	};
 	const empty = {};
 	for (const name of ['redirect_web_no', 'redirect_password', 'redirect_testmode', 'redirect_enabled', 'debug_log', 'migrated_at', 'migrated_copy']) empty['ys_paynow_payment_' + name] = '';
 	await c.tool('set', { name: 'override', value: JSON.stringify(empty) });
@@ -316,6 +323,16 @@ async function takeOver(c, kind, stop = false) {
 		await p.waitForURL('**deactivate=true**');
 		await p.goto(PAGE + 'redirect', { waitUntil: 'domcontentloaded' });
 		c.same('自己停用舊外掛：用它最後的設定接手', ['B123456789', true, 1], [await p.inputValue('#redirect_web_no'), await p.isChecked('#redirect_testmode'), await p.locator('#gateway-paynow-credit').count()]);
+		await sandbox('自己停用舊外掛');
+		return;
+	}
+	if (gone) {
+		// 看過一次後台之後，舊外掛的檔案直接不見
+		await p.goto(ADMIN + 'plugins.php', { waitUntil: 'domcontentloaded' });
+		await old(mark + 'bx');
+		await p.goto(PAGE + 'redirect', { waitUntil: 'domcontentloaded' });
+		c.same('舊外掛直接不見：也用它最後的設定接手', ['B123456789', true, 1], [await p.inputValue('#redirect_web_no'), await p.isChecked('#redirect_testmode'), await p.locator('#gateway-paynow-credit').count()]);
+		await sandbox('舊外掛直接不見');
 		return;
 	}
 	// 接手前先存過一次設定、跳轉付款關著：不能當成自己改過連線資料，接手時會打開
@@ -330,6 +347,15 @@ async function takeOver(c, kind, stop = false) {
 	await png('legacy-after');
 	const text = await p.locator('.ys-settings-wrap').innerText();
 	c.same('接手完成', [true, true], [text.includes('舊的 PayNow 金流已停用'), text.includes('已停用，由本外掛處理')]);
+	await sandbox('按接手');
+	await p.goto(PAGE + 'redirect', { waitUntil: 'load' });
+	await p.locator('#redirect_testmode').uncheck({ force: true });
+	await p.locator('.ys-submit-wrap button').click();
+	await p.waitForURL('**ys_message**');
+	c.same('改成正式環境後不再提醒', 0, await p.locator('.notice', { hasText: SANDBOX_TEXT }).count());
+	await p.locator('#redirect_testmode').check({ force: true });
+	await p.locator('.ys-submit-wrap button').click();
+	await p.waitForURL('**ys_message**');
 	await p.goto(PAGE + 'redirect', { waitUntil: 'domcontentloaded' });
 	c.same('付款方式由新外掛接手，用舊外掛現在的商家代號，跳轉付款打開', [1, 'B123456789', true], [await p.locator('#gateway-paynow-credit').count(), await p.inputValue('#redirect_web_no'), await p.isChecked('#redirect_enabled')]);
 	await p.goto(ADMIN + 'plugins.php', { waitUntil: 'domcontentloaded' });

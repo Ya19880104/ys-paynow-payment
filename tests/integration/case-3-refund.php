@@ -33,6 +33,16 @@ $records = function ( $order ) {
 $refunded = function ( $order ) {
 	return (float) fresh( $order )->get_total_refunded();
 };
+/** 把退款紀錄當作一段時間以前送出的 */
+$age = function ( $order, $seconds = YSRefunds::ANSWER_AFTER ) {
+	$order = fresh( $order );
+	$list  = YSRefunds::all( $order );
+	foreach ( array_keys( $list ) as $id ) {
+		$list[ $id ]['time'] -= $seconds;
+	}
+	$order->update_meta_data( YSOrderMeta::REFUNDS, $list );
+	$order->save();
+};
 YSPaynowMock::set( 'refund_status', 'success' );
 YSPaynowMock::set( 'refund_reply', '' );
 
@@ -129,6 +139,7 @@ wc_create_refund(
 		'amount'   => '500',
 	)
 );
+$age( $order );
 YSRefunds::recheck( $order->get_id() );
 same( '店家已經自己登記過：只寫備註', array( 500.0, 1 ), array( $refunded( $order ), notes( $order, '有送到，不用再退一次' ) ) );
 
@@ -159,7 +170,7 @@ same( '之後可以退別的金額', array( true, 800.0 ), array( $refund( $orde
 
 title( '訂單上另外有不經 PayNow 的退款' );
 $by_hand = function ( $order, $amount ) {
-	wc_create_refund(
+	return wc_create_refund(
 		array(
 			'order_id' => $order->get_id(),
 			'amount'   => $amount,
@@ -185,16 +196,22 @@ YSRefunds::recheck( $order->get_id() );
 same( '剩下的金額不夠補登：請店家核對', array( 500.0, 1 ), array( $refunded( $order ), notes( $order, '請核對總共退了多少' ) ) );
 same( '不再擋住之後的退款', true, $refund( $order, '100' ) );
 
+title( '退款逾時，WooCommerce 還沒刪掉那筆退款紀錄時，別人先查到有退' );
+$order = $paid_onsite();
+$lose( $order, '300' );
+$doomed = $by_hand( $order, '300' ); // 當作正要被刪掉的那一筆
+YSRefunds::recheck( $order->get_id() );
+$doomed->delete( true );
+$count = YSPaynowMock::count( 'refund' );
+same( '不會當成已經登記，仍然擋住下一筆', array( array( 'done' ), true, $count ), array( $records( $order ), false !== strpos( (string) $refund( $order, '300' ), $block ), YSPaynowMock::count( 'refund' ) ) );
+YSRefunds::recheck( $order->get_id() );
+same( '刪掉之後再查：補登', array( 300.0, 1 ), array( $refunded( $order ), notes( $order, '已經補登' ) ) );
+
 title( '店家到 PayNow 後台看過，自己回答有沒有退' );
 /** 不知道結果的那一筆；當作已經送出一段時間 */
-$open = function ( $order, $seconds = YSRefunds::ANSWER_AFTER ) {
-	$order = fresh( $order );
-	$list  = YSRefunds::all( $order );
-	$id    = YSRefunds::unresolved( $order )['id'];
-	$list[ $id ]['time'] -= $seconds;
-	$order->update_meta_data( YSOrderMeta::REFUNDS, $list );
-	$order->save();
-	return $id;
+$open = function ( $order, $seconds = YSRefunds::ANSWER_AFTER ) use ( $age ) {
+	$age( $order, $seconds );
+	return YSRefunds::unresolved( fresh( $order ) )['id'];
 };
 /** 退款送出後斷線，PayNow 也沒有收到 */
 $miss = function ( $order, $amount ) use ( $refund ) {

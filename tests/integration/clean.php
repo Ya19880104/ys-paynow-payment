@@ -9,6 +9,7 @@
  * YS_PNP_SINCE 是開始測試的時間（UTC）。只認三種記號：測試信箱 pnp…@example.com、訂單欄位 _ys_pnp_test、帳號 pnptest…。
  */
 global $wpdb;
+require_once __DIR__ . '/erase.php';
 $go    = in_array( 'go', $args, true );
 $since = (string) getenv( 'YS_PNP_SINCE' );
 if ( ! preg_match( '/^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d$/D', $since ) ) {
@@ -27,7 +28,7 @@ if ( in_array( 'old', $args, true ) ) {
 	foreach ( $list as $row ) {
 		$order = wc_get_order( $row->ID );
 		if ( $go && $order && preg_match( '/^pnp[a-z0-9-]*@example\.com$/D', (string) $order->get_billing_email() ) ) {
-			$order->delete( true );
+			ys_pnp_erase( $order );
 			++$n;
 		}
 	}
@@ -70,6 +71,46 @@ $product = function () {
 	return array( 723 => (int) get_post_meta( 723, 'total_sales', true ), 1074 => (int) get_post_meta( 1074, 'total_sales', true ) );
 };
 $say( '商品銷量', $product() );
+
+// 沒有主人的殘留：WooCommerce 刪訂單時會留下備註、訂閱的品項、報表列與跑完的排程。
+// 只看編號在第一張測試訂單之後、而且訂單已經不存在的。
+$is_gone = "LEFT JOIN {$p}posts p ON p.ID=t.%1\$s LEFT JOIN {$p}wc_orders o ON o.id=t.%1\$s WHERE p.ID IS NULL AND o.id IS NULL";
+$first   = function () use ( $wpdb, $p, $since, $is_gone ) {
+	return (int) $wpdb->get_var( "SELECT MIN(t.comment_post_ID) FROM {$p}comments t " . sprintf( $is_gone, 'comment_post_ID' ) . " AND t.comment_type='order_note' AND t.comment_date_gmt >= '$since'" );
+};
+$places  = array(
+	'comments'                  => 'comment_post_ID',
+	'woocommerce_order_items'   => 'order_id',
+	'wc_order_addresses'        => 'order_id',
+	'wc_order_operational_data' => 'order_id',
+	'wc_orders_meta'            => 'order_id',
+	'wc_order_stats'            => 'order_id',
+	'wc_order_product_lookup'   => 'order_id',
+	'wc_order_coupon_lookup'    => 'order_id',
+	'wc_order_tax_lookup'       => 'order_id',
+	'postmeta'                  => 'post_id',
+);
+$jobs    = function ( int $from ) {
+	return "status IN ('complete','canceled','failed') AND ( ( hook IN ('wc-admin_import_orders','wmp_get_ecpay_cvs_code') AND CAST(SUBSTRING(args,2) AS UNSIGNED) >= $from ) OR ( args LIKE '{\"subscription_id\":%' AND CAST(SUBSTRING(args,20) AS UNSIGNED) >= $from ) )";
+};
+$orphans = function () use ( $wpdb, $p, $first, $places, $is_gone, $jobs, $say ) {
+	$from = $first();
+	$list = array();
+	foreach ( $from ? $places : array() as $table => $column ) {
+		$n = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}$table t " . sprintf( $is_gone, $column ) . " AND t.$column >= $from" );
+		if ( $n ) {
+			$list[ $table ] = $n;
+		}
+	}
+	if ( $from ) {
+		$list['跑完的排程'] = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}actionscheduler_actions WHERE " . $jobs( $from ) );
+	}
+	$say( '沒有主人的殘留（從編號 ' . $from . ' 起）', $list );
+	return $from;
+};
+$orphans();
+$visits = "session_value LIKE '%pnp%@example.com%'";
+$say( '測試的購物車連線', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}woocommerce_sessions WHERE $visits" ) );
 if ( ! $go ) {
 	return;
 }
@@ -81,7 +122,7 @@ $done = array( 'shop_subscription' => 0, 'shop_order' => 0 );
 foreach ( $rows as $r ) {
 	$order = wc_get_order( $r->id );
 	if ( $order && ( preg_match( '/^pnp[a-z0-9-]*@example\.com$/D', (string) $order->get_billing_email() ) || $order->get_meta( '_ys_pnp_test' ) ) ) {
-		$order->delete( true );
+		ys_pnp_erase( $order );
 		++$done[ $r->type ];
 	}
 }
@@ -108,9 +149,20 @@ foreach ( $actions as $id ) {
 
 $wpdb->query( "DELETE FROM {$p}wc_customer_lookup WHERE email $mail" );
 
-// WooCommerce 的 set_address() 會另外寫一份舊式欄位，刪訂單時不會一起刪掉。
+$from = $orphans();
+if ( $from ) {
+	$wpdb->query( "DELETE m FROM {$p}commentmeta m JOIN {$p}comments t ON t.comment_ID=m.comment_id " . sprintf( $is_gone, 'comment_post_ID' ) . " AND t.comment_post_ID >= $from" );
+	$wpdb->query( "DELETE m FROM {$p}woocommerce_order_itemmeta m JOIN {$p}woocommerce_order_items t ON t.order_item_id=m.order_item_id " . sprintf( $is_gone, 'order_id' ) . " AND t.order_id >= $from" );
+	$wpdb->query( "DELETE l FROM {$p}actionscheduler_logs l JOIN {$p}actionscheduler_actions a ON a.action_id=l.action_id WHERE " . $jobs( $from ) );
+	$wpdb->query( "DELETE FROM {$p}actionscheduler_actions WHERE " . $jobs( $from ) );
+	// 備註最後刪：要靠它找出第一張測試訂單的編號。
+	foreach ( array_reverse( $places ) as $table => $column ) {
+		$wpdb->query( "DELETE t FROM {$p}$table t " . sprintf( $is_gone, $column ) . " AND t.$column >= $from" );
+	}
+}
+$wpdb->query( "DELETE FROM {$p}woocommerce_sessions WHERE $visits" );
+$orphans();
 $list = $ids ? implode( ',', $ids ) : '0';
-$wpdb->query( "DELETE m FROM {$p}postmeta m LEFT JOIN {$p}posts p ON p.ID=m.post_id WHERE m.post_id IN ($list) AND p.ID IS NULL" );
 
 // 核對
 $say( '剩下的訂單', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wc_orders WHERE id IN ($list) OR parent_order_id IN ($list) OR billing_email $mail" ) );

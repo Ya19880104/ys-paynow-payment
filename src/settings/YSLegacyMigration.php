@@ -43,7 +43,9 @@ final class YSLegacyMigration {
 		if ( ! YSOptions::get( self::DONE ) ) {
 			add_action( 'init', array( __CLASS__, 'run' ), 1, 0 );
 		}
-		// 舊的停用那一刻再帶入一次：第一次帶入之後，店家可能又改過舊外掛的設定。
+		// 第一次帶入之後，店家可能又改過舊外掛的設定：它還在用時，每次打開後台都對一次。
+		// 不能只等它停用：停用整個好用版擴充、直接刪掉檔案時，這裡不會收到通知。後面兩個是給不經過後台的停用（命令列）。
+		add_action( 'admin_init', array( __CLASS__, 'follow' ), 1 );
 		if ( defined( 'PAYNOW_BASENAME' ) ) {
 			add_action( 'deactivate_' . PAYNOW_BASENAME, array( __CLASS__, 'run' ), 10, 0 );
 		}
@@ -59,35 +61,57 @@ final class YSLegacyMigration {
 		YSRecheck::resume();
 	}
 
+	/** 舊的還在用時，跟著它現在的設定 */
+	public static function follow() {
+		if ( self::old_plugin_active() ) {
+			self::run();
+		}
+	}
+
 	/**
-	 * 帶入舊設定
+	 * 帶入舊設定；可以重複執行，沒有變就不寫入
 	 *
 	 * 商家代號、交易密碼、環境是一組：店家在這裡自己改過的整組保留，沒改過的跟著舊外掛更新。
+	 * 舊的代號或密碼是空的就整組不帶入，免得和這裡原有的混成一組。
 	 *
 	 * @param bool $overwrite 自己改過的是否也覆蓋。
 	 * @return int 帶入幾項。
 	 */
 	public static function run( bool $overwrite = false ): int {
-		$is_own = ! $overwrite && YSOptions::redirect_ready() && self::fingerprint() !== YSOptions::get( self::COPIED );
-		$copied = 0;
-		foreach ( self::MAP as $old => $new ) {
-			// 舊外掛沒有存過測試模式時，實際連的是正式環境。
-			$value = get_option( $old, 'redirect_testmode' === $new && self::has_old_settings() ? 'no' : '' );
-			$keep  = 'debug_log' === $new ? ! $overwrite && '' !== (string) YSOptions::get( $new, '' ) : $is_own;
-			if ( $keep || ! is_string( $value ) || '' === trim( $value ) ) {
-				continue;
-			}
-			YSOptions::set( $new, 'redirect_web_no' === $new ? strtoupper( trim( $value ) ) : $value );
-			++$copied;
+		$old = array();
+		foreach ( self::MAP as $name => $new ) {
+			$value       = get_option( $name, '' );
+			$old[ $new ] = is_string( $value ) ? $value : '';
+		}
+		$log = trim( $old['debug_log'] );
+		unset( $old['debug_log'] );
+		$old['redirect_web_no'] = strtoupper( trim( $old['redirect_web_no'] ) );
+		// 判斷方式和舊外掛相同；沒有存過測試模式時，它連的是正式環境。
+		$old['redirect_testmode'] = in_array( strtolower( trim( $old['redirect_testmode'] ) ), array( 'yes', 'true', '1' ), true ) ? 'yes' : 'no';
+
+		$is_own  = ! $overwrite && YSOptions::redirect_ready() && self::fingerprint() !== YSOptions::get( self::COPIED );
+		$is_used = ! $is_own && '' !== $old['redirect_web_no'] && '' !== trim( $old['redirect_password'] );
+		$list    = $is_used ? $old : array();
+		if ( '' !== $log && ( $overwrite || '' === (string) YSOptions::get( 'debug_log', '' ) ) ) {
+			$list['debug_log'] = $log;
 		}
 
-		if ( $copied && YSOptions::redirect_ready() && ( $overwrite || '' === (string) YSOptions::get( 'redirect_enabled', '' ) ) ) {
-			YSOptions::set( 'redirect_enabled', 'yes' );
+		$copied = 0;
+		foreach ( $list as $name => $value ) {
+			if ( (string) YSOptions::get( $name, '' ) !== $value ) {
+				YSOptions::set( $name, $value );
+				++$copied;
+			}
 		}
-		if ( ! $is_own ) {
+		if ( $is_used ) {
 			YSOptions::set( self::COPIED, self::fingerprint() );
+			if ( $overwrite || '' === (string) YSOptions::get( 'redirect_enabled', '' ) ) {
+				YSOptions::set( 'redirect_enabled', 'yes' );
+			}
 		}
-		YSOptions::set( self::DONE, (string) time() );
+		if ( $copied || ! YSOptions::get( self::DONE ) ) {
+			YSOptions::set( self::DONE, (string) time() );
+		}
 		return $copied;
 	}
 
@@ -137,20 +161,31 @@ final class YSLegacyMigration {
 	}
 
 	/**
-	 * 舊外掛還在運作時的提醒
+	 * 舊外掛還在運作，或接手後是測試環境時的提醒
 	 */
 	public static function notice() {
 		$screen = get_current_screen();
 		$where  = $screen ? $screen->id : '';
-		if ( ! self::old_plugin_active() || ! current_user_can( 'activate_plugins' ) || ( 'plugins' !== $where && false === strpos( $where, 'ys-paynow-payment' ) && false === strpos( $where, 'wc-settings' ) ) ) {
+		if ( ! current_user_can( 'activate_plugins' ) || ( 'plugins' !== $where && false === strpos( $where, 'ys-paynow-payment' ) && false === strpos( $where, 'wc-settings' ) ) ) {
 			return;
 		}
-		printf(
-			'<div class="notice notice-warning"><p>%1$s</p><p><a class="button button-primary" href="%2$s">%3$s</a></p></div>',
-			esc_html__( '舊的 PayNow 金流還在運作，跳轉付款目前由它處理。設定已經自動帶入 YS PayNow Payment，按下面的按鈕就會改由新外掛接手，PayNow 後台的網址不用改。', 'ys-paynow-payment' ),
-			esc_url( self::link( 'ys_paynow_take_over' ) ),
-			esc_html__( '改由 YS PayNow Payment 接手', 'ys-paynow-payment' )
-		);
+
+		if ( self::old_plugin_active() ) {
+			printf(
+				'<div class="notice notice-warning"><p>%1$s</p><p><a class="button button-primary" href="%2$s">%3$s</a></p></div>',
+				esc_html__( '舊的 PayNow 金流還在運作，跳轉付款目前由它處理。設定已經自動帶入 YS PayNow Payment，按下面的按鈕就會改由新外掛接手，PayNow 後台的網址不用改。', 'ys-paynow-payment' ),
+				esc_url( self::link( 'ys_paynow_take_over' ) ),
+				esc_html__( '改由 YS PayNow Payment 接手', 'ys-paynow-payment' )
+			);
+		} elseif ( self::has_old_settings() && YSOptions::redirect_ready() && YSOptions::redirect_enabled() && YSOptions::SANDBOX === YSOptions::redirect_env() ) {
+			// 用過舊外掛的網站通常已經在營業：測試環境的訂單會顯示已付款，但沒有收到錢。
+			printf(
+				'<div class="notice notice-warning"><p>%1$s</p><p><a class="button" href="%2$s">%3$s</a></p></div>',
+				esc_html__( 'PayNow 跳轉付款已經由 YS PayNow Payment 處理，但目前是測試環境，不會真的收款。要正式收款，請把「測試環境」關掉。', 'ys-paynow-payment' ),
+				esc_url( admin_url( 'admin.php?page=ys-paynow-payment&tab=redirect' ) ),
+				esc_html__( '到「跳轉付款頁」設定', 'ys-paynow-payment' )
+			);
+		}
 	}
 
 	/**

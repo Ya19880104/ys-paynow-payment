@@ -223,4 +223,45 @@ $fill( array() );
 same( '沒有舊設定', array( 0, false ), array( Migration::run(), Options::redirect_enabled() ) );
 same( '沒有舊設定時維持測試環境', 'sandbox', Options::redirect_env() );
 
+// 舊設定不完整時不帶入：代號、密碼、環境來自不同時候，會變成送不出去或送錯地方的一組。
+$whole = array(
+	'paynow_payment_web_no'           => 'A123456789',
+	'paynow_payment_trans_pwd'        => 'first',
+	'paynow_payment_testmode_enabled' => 'no',
+);
+foreach ( array(
+	'密碼被清空'     => array( 'paynow_payment_web_no' => 'B123456789', 'paynow_payment_trans_pwd' => '' ),
+	'商家代號被清空' => array( 'paynow_payment_web_no' => ' ', 'paynow_payment_testmode_enabled' => 'yes' ),
+) as $name => $broken ) {
+	foreach ( array( '跟著更新' => false, '重新帶入' => true ) as $how => $overwrite ) {
+		$fill( $whole );
+		Migration::run();
+		$fill( $broken + $GLOBALS['ys_test_options'] );
+		Migration::run( $overwrite );
+		same( '舊的' . $name . '，' . $how . '：維持原本完整的那一組', array( 'A123456789', 'first', 'production' ), array_slice( $got(), 0, 3 ) );
+	}
+}
+
+// 舊的還在用時，後台每次打開都對一次；沒有變就不寫入。
+$fill( $whole );
+Migration::run();
+Options::set( Migration::DONE, '123' );
+$fill( array( 'paynow_payment_web_no' => 'B123456789', 'paynow_payment_trans_pwd' => 'second' ) + $GLOBALS['ys_test_options'] );
+Migration::follow();
+same( '舊的已經停用：不再跟著它的設定', 'A123456789', Options::web_no() );
+define( 'PAYNOW_PLUGIN_URL', 'https://example.com/' );
+Migration::follow();
+same( '舊的還在用：跟著它現在的設定', array( 'B123456789', 'second', 'production' ), array_slice( $got(), 0, 3 ) );
+Options::set( Migration::DONE, '123' );
+$writes = $GLOBALS['ys_test_writes'];
+Migration::follow();
+same( '沒有變：不寫入', array( $writes, '123' ), array( $GLOBALS['ys_test_writes'], Options::get( Migration::DONE ) ) );
+Options::set( 'redirect_enabled', 'no' );
+Migration::follow();
+same( '店家關掉的跳轉付款不會被打開', false, Options::redirect_enabled() );
+Options::set( 'redirect_testmode', 'yes' );
+$fill( array( 'paynow_payment_trans_pwd' => 'third' ) + $GLOBALS['ys_test_options'] );
+Migration::follow();
+same( '店家自己改過的不蓋掉', array( 'B123456789', 'second', 'sandbox' ), array_slice( $got(), 0, 3 ) );
+
 finish( 'logic' );
