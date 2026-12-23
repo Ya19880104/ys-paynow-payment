@@ -1,0 +1,20 @@
+{
+    "name": "yangsheep/ys-paynow-payment",
+    "description": "YS PayNow Payment for WooCommerce - 整合 PayNow 站內付與跳轉付款頁",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0+",
+    "authors": [
+        {
+            "name": "YANGSHEEP DESIGN",
+            "homepage": "https://yangsheep.com.tw"
+        }
+    ],
+    "require": {
+        "php": ">=7.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "yangsheep\\paynow\\payment\\": "src/"
+        }
+    }
+}

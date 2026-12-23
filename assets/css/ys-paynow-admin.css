@@ -1,0 +1,395 @@
+/* YS PayNow Payment 後台：設定頁、工具箱、訂單區塊、會員卡片 */
+
+/* ---------- 設定頁 ---------- */
+
+.ys-settings-wrap {
+	max-width: 1200px;
+}
+
+.ys-settings-header {
+	margin: 0 0 20px;
+	padding: 28px 30px;
+	border-radius: 12px;
+	background: linear-gradient(135deg, #5f7a8a 0%, #4b6373 100%);
+	color: #fff;
+}
+
+.ys-settings-header h1 {
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	margin: 0 0 8px;
+	padding: 0;
+	color: #fff;
+	font-size: 26px;
+	font-weight: 600;
+}
+
+.ys-settings-header h1 .dashicons {
+	width: 32px;
+	height: 32px;
+	font-size: 32px;
+}
+
+.ys-settings-header p {
+	margin: 0;
+	font-size: 15px;
+}
+
+.ys-paynow-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px;
+	margin: 20px 0 0;
+	border-bottom: 2px solid #c5d1d8;
+}
+
+.ys-paynow-tabs .nav-tab {
+	float: none;
+	margin: 0;
+	padding: 10px 20px;
+	border: 0;
+	border-radius: 8px 8px 0 0;
+	background: #e9f0f4;
+	color: #45606f;
+	font-size: 14px;
+	font-weight: 500;
+}
+
+.ys-paynow-tabs .nav-tab:hover {
+	background: #dde8ee;
+	color: #2c4350;
+}
+
+.ys-paynow-tabs .nav-tab-active,
+.ys-paynow-tabs .nav-tab-active:hover {
+	background: #fff;
+	color: #1d2f39;
+	font-weight: 600;
+}
+
+.ys-settings-form {
+	padding: 25px;
+	border-radius: 0 0 12px 12px;
+	background: #fff;
+	box-shadow: 0 2px 10px rgba(0, 0, 0, .05);
+}
+
+.ys-section-header {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+	align-items: baseline;
+	margin: 28px 0 0;
+	padding: 14px 20px;
+	border: 1px solid #c5d1d8;
+	border-bottom: 0;
+	border-radius: 10px 10px 0 0;
+	background: #f3f7f9;
+}
+
+.ys-tab-content > .ys-section-header:first-child {
+	margin-top: 0;
+}
+
+.ys-section-header h2 {
+	margin: 0;
+	color: #33505f;
+	font-size: 15px;
+}
+
+.ys-section-desc {
+	color: #55666f;
+	font-size: 13px;
+}
+
+.ys-settings-form .form-table {
+	margin: 0;
+	border: 1px solid #c5d1d8;
+	border-top: 0;
+	border-radius: 0 0 10px 10px;
+	border-collapse: separate;
+	border-spacing: 0;
+}
+
+.ys-settings-form .form-table th,
+.ys-settings-form .form-table td {
+	padding: 15px 20px;
+	border-top: 1px solid #eaeff2;
+}
+
+.ys-settings-form .form-table th {
+	width: 260px;
+	color: #33505f;
+	font-weight: 600;
+}
+
+.ys-settings-form .form-table .description {
+	margin: 6px 0 0;
+	color: #55666f;
+	font-size: 13px;
+}
+
+.ys-settings-form .ys-paynow-note {
+	color: #3c4d57;
+	font-size: 13px;
+	line-height: 1.7;
+}
+
+.ys-settings-form input.regular-text {
+	max-width: 100%;
+	padding: 4px 12px;
+	border-color: #b3c2ca;
+	border-radius: 6px;
+}
+
+.ys-submit-wrap {
+	margin: 24px 0 0;
+	padding: 20px 0 0;
+	border-top: 1px solid #c5d1d8;
+}
+
+.ys-paynow-copy {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+}
+
+.ys-paynow-copy input {
+	flex: 1 1 auto;
+	font-family: Consolas, Monaco, monospace;
+}
+
+/* 開關：輸入框蓋滿整個開關，用鍵盤和螢幕閱讀器都能操作 */
+.ys-toggle-switch {
+	position: relative;
+	display: inline-block;
+	width: 44px;
+	height: 24px;
+	margin-inline-end: 10px;
+	vertical-align: middle;
+}
+
+.ys-toggle-switch input[type="checkbox"] {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.ys-toggle-slider {
+	position: absolute;
+	inset: 0;
+	border-radius: 24px;
+	background: #a9b6bd;
+	transition: background .2s;
+}
+
+.ys-toggle-slider::before {
+	content: "";
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background: #fff;
+	transition: transform .2s;
+}
+
+.ys-toggle-switch input:checked + .ys-toggle-slider {
+	background: #2f7d5b;
+}
+
+.ys-toggle-switch input:checked + .ys-toggle-slider::before {
+	transform: translateX(20px);
+}
+
+.ys-toggle-switch input:focus-visible + .ys-toggle-slider {
+	outline: 2px solid #1d2f39;
+	outline-offset: 2px;
+}
+
+/* ---------- 共用 ---------- */
+
+.ys-paynow-badge {
+	display: inline-block;
+	padding: 3px 10px;
+	border-radius: 12px;
+	background: #e9eef1;
+	color: #33505f;
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.ys-paynow-badge.is-good {
+	background: #dff2e7;
+	color: #14532f;
+}
+
+.ys-paynow-badge.is-test,
+.ys-paynow-badge.is-wait {
+	background: #fff1cc;
+	color: #664200;
+}
+
+.ys-paynow-alert {
+	margin: 12px 0;
+	padding: 10px 14px;
+	border: 1px solid #e6c66a;
+	border-radius: 8px;
+	background: #fff8e3;
+	color: #573a00;
+	line-height: 1.6;
+}
+
+.ys-paynow-info {
+	margin: 12px 0;
+	padding: 10px 14px;
+	border: 1px solid #b9ccd6;
+	border-radius: 8px;
+	background: #f1f6f9;
+	line-height: 1.6;
+}
+
+/* ---------- 訂單區塊 ---------- */
+
+.ys-paynow-rows {
+	margin: 0 0 12px;
+}
+
+.ys-paynow-rows dt {
+	margin: 8px 0 0;
+	color: #55666f;
+	font-size: 12px;
+}
+
+.ys-paynow-rows dd {
+	margin: 0;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.ys-paynow-list summary {
+	cursor: pointer;
+}
+
+.ys-paynow-list li,
+.ys-paynow-refunds li {
+	margin: 6px 0;
+	overflow-wrap: anywhere;
+}
+
+#ys-paynow-payment h4 {
+	margin: 16px 0 6px;
+}
+
+#ys-paynow-payment label input {
+	display: block;
+	width: 100%;
+	margin-top: 4px;
+}
+
+.ys-paynow-table {
+	max-width: 900px;
+	margin: 0 0 16px;
+}
+
+/* ---------- 工具箱總覽 ---------- */
+
+.ys-toolbox-welcome {
+	max-width: 860px;
+}
+
+.ys-toolbox-header {
+	margin: 0 0 24px;
+	padding: 36px;
+	border-radius: 12px;
+	background: linear-gradient(135deg, #3a4f63 0%, #2c3e50 100%);
+	color: #fff;
+	text-align: center;
+}
+
+.ys-toolbox-header .dashicons {
+	width: 40px;
+	height: 40px;
+	font-size: 40px;
+}
+
+.ys-toolbox-header h1 {
+	margin: 8px 0;
+	padding: 0;
+	color: #fff;
+}
+
+.ys-toolbox-header p {
+	margin: 0;
+	font-size: 14px;
+}
+
+.ys-toolbox-card {
+	display: flex;
+	gap: 20px;
+	align-items: center;
+	margin: 0 0 12px;
+	padding: 22px;
+	border: 1px solid #d5dde2;
+	border-radius: 10px;
+	background: #fff;
+	color: inherit;
+	text-decoration: none;
+}
+
+.ys-toolbox-card:hover,
+.ys-toolbox-card:focus {
+	border-color: #5f7a8a;
+	box-shadow: 0 2px 12px rgba(0, 0, 0, .08);
+}
+
+.ys-toolbox-card .dashicons {
+	color: #3a4f63;
+}
+
+.ys-toolbox-card-body {
+	flex: 1 1 auto;
+}
+
+.ys-toolbox-card-body strong {
+	font-size: 15px;
+}
+
+.ys-toolbox-card-version {
+	margin-inline-start: 8px;
+	color: #55666f;
+	font-size: 12px;
+}
+
+.ys-toolbox-card-desc {
+	display: block;
+	margin-top: 6px;
+	color: #50575e;
+	font-size: 13px;
+}
+
+.ys-toolbox-footer {
+	text-align: center;
+}
+
+@media screen and (max-width: 782px) {
+	.ys-settings-header,
+	.ys-settings-form {
+		padding: 18px;
+	}
+
+	.ys-settings-form .form-table th {
+		width: auto;
+	}
+
+	.ys-settings-form .form-table td {
+		border-top: 0;
+	}
+}

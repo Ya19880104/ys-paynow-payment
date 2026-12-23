@@ -1,0 +1,199 @@
+<?php
+/**
+ * 付款頁
+ *
+ * 已經付過的直接到感謝頁；還不確定的先查，不讓顧客付兩次；載入付款表單的程式與樣式。
+ *
+ * @package yangsheep\paynow\payment
+ */
+
+namespace yangsheep\paynow\payment\frontend;
+
+use yangsheep\paynow\payment\api\YSPaynowApi;
+use yangsheep\paynow\payment\cron\YSRecheck;
+use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
+use yangsheep\paynow\payment\gateways\YSRedirectGateway;
+use yangsheep\paynow\payment\handlers\YSPaymentApplier;
+use yangsheep\paynow\payment\settings\YSLegacyMigration;
+use yangsheep\paynow\payment\utils\YSAttempts;
+use yangsheep\paynow\payment\utils\YSLockBusyException;
+use yangsheep\paynow\payment\utils\YSOptions;
+use yangsheep\paynow\payment\utils\YSOrderLock;
+use yangsheep\paynow\payment\utils\YSOrderMeta;
+
+defined( 'ABSPATH' ) || exit;
+
+final class YSPayPage {
+
+	const HANDLE = 'ys-paynow-pay';
+
+	/**
+	 * 掛上付款頁
+	 */
+	public static function init() {
+		add_action( 'template_redirect', array( __CLASS__, 'guard' ), 5 );
+		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'assets' ) );
+		add_action( 'before_woocommerce_pay', array( __CLASS__, 'last_error' ) );
+	}
+
+	/**
+	 * 顯示付款頁之前先看這張訂單的情況
+	 */
+	public static function guard() {
+		$order = is_checkout_pay_page() ? self::order() : null;
+		if ( ! $order ) {
+			return;
+		}
+
+		$method      = $order->get_payment_method();
+		$is_onsite   = isset( YSOnsiteGateway::types()[ $method ] );
+		$is_redirect = YSRedirectGateway::knows( $method ) && ! YSLegacyMigration::old_plugin_active();
+		if ( ! $is_onsite && ! $is_redirect && ! YSAttempts::all( $order ) ) {
+			return;
+		}
+
+		// 網址裡有訂單鑰匙：不給快取，也不讓別的網站嵌入。
+		nocache_headers();
+		send_frame_options_header();
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 只決定畫面；訂單鑰匙已核對。
+		$is_choosing = isset( $_GET['pay_for_order'] );
+		$state       = $is_onsite && ! $is_choosing ? 'clear' : self::settle( $order->get_id() );
+		$order       = YSOrderLock::fresh( $order->get_id() );
+
+		if ( 'done' === $state || ( ! $is_choosing && ( YSPaymentApplier::is_paid( $order ) || $order->has_status( 'on-hold' ) ) ) ) {
+			wp_safe_redirect( $order->get_checkout_order_received_url(), 303 );
+			exit;
+		}
+		if ( 'wait' !== $state ) {
+			return;
+		}
+		if ( $is_choosing ) {
+			wc_add_notice( self::wait_text(), 'notice' );
+			return;
+		}
+
+		// 付款方式載入時才會掛上付款頁，要先載入才換得掉。
+		WC()->payment_gateways();
+		remove_all_actions( 'woocommerce_receipt_' . $method );
+		add_action( 'woocommerce_receipt_' . $method, array( __CLASS__, 'waiting' ) );
+	}
+
+	/**
+	 * 前一次付款還沒有結果：先不送出，過一會再看
+	 *
+	 * @param int $order_id 訂單編號。
+	 */
+	public static function waiting( $order_id ) {
+		echo '<p class="ys-paynow-status is-busy" role="status">' . esc_html( self::wait_text() ) . '</p>';
+		self::switch_link( wc_get_order( $order_id ) );
+		wp_print_inline_script_tag( 'setTimeout(function(){location.reload();},15000);' );
+	}
+
+	/**
+	 * 改用其他付款方式的連結
+	 *
+	 * @param \WC_Order $order 訂單。
+	 */
+	public static function switch_link( $order ) {
+		echo '<p class="ys-paynow-switch"><a href="' . esc_url( $order->get_checkout_payment_url() ) . '">' . esc_html__( '改用其他付款方式', 'ys-paynow-payment' ) . '</a></p>';
+	}
+
+	/**
+	 * 上一次付款失敗的原因
+	 */
+	public static function last_error() {
+		$order = self::order();
+		$error = $order && ! YSPaymentApplier::is_paid( $order ) ? (string) $order->get_meta( YSOrderMeta::LAST_ERROR ) : '';
+		if ( '' !== $error ) {
+			/* translators: %s: reason */
+			wc_print_notice( esc_html( sprintf( __( '上一次付款沒有成功：%s。可以再試一次，或改用其他付款方式。', 'ys-paynow-payment' ), $error ) ), 'error' );
+		}
+	}
+
+	/**
+	 * 載入付款表單的程式與樣式
+	 */
+	public static function assets() {
+		if ( ! is_checkout() || is_order_received_page() || ! YSOptions::onsite_ready() ) {
+			return;
+		}
+
+		self::style();
+		wp_enqueue_script( self::HANDLE, YS_PAYNOW_PAYMENT_PLUGIN_URL . 'assets/js/ys-paynow-pay.js', array( 'jquery' ), YS_PAYNOW_PAYMENT_VERSION, true );
+
+		$color = sanitize_hex_color( (string) YSOptions::get( 'accent_color' ) );
+		/** 付款表單的外觀，格式見 PayNow 元件文件的 appearance */
+		$look   = apply_filters( 'ys_paynow_payment_appearance', $color ? array( 'variables' => array( 'colorPrimary' => $color ) ) : array() );
+		$config = array(
+			'ajax'       => \WC_AJAX::get_endpoint( '%%endpoint%%' ),
+			'sdk'        => YSPaynowApi::SDK_URL,
+			'locale'     => self::locale(),
+			'appearance' => (object) $look,
+			'member'     => is_user_logged_in(),
+			'applePay'   => YSOnsiteGateway::APPLE_PAY,
+			'text'       => array(
+				'title'     => __( '付款', 'ys-paynow-payment' ),
+				'close'     => __( '關閉', 'ys-paynow-payment' ),
+				'loading'   => __( '正在載入付款表單…', 'ys-paynow-payment' ),
+				'sending'   => __( '付款處理中，請不要關閉或重新整理頁面…', 'ys-paynow-payment' ),
+				'done'      => __( '完成，正在前往訂單頁…', 'ys-paynow-payment' ),
+				'fields'    => __( '請把付款資料填完整。', 'ys-paynow-payment' ),
+				/* translators: %s: reason */
+				'refused'   => __( '付款沒有成功：%s', 'ys-paynow-payment' ),
+				'unpaid'    => __( '付款沒有成功，沒有扣款，請再試一次。', 'ys-paynow-payment' ),
+				'cancelled' => __( '已取消，沒有扣款。', 'ys-paynow-payment' ),
+				'offline'   => __( '連線中斷，請確認網路後再試一次。', 'ys-paynow-payment' ),
+				'broken'    => __( '付款表單沒有載入成功，請再試一次。', 'ys-paynow-payment' ),
+				'slow'      => __( '還在等 PayNow 的結果。你可以先離開，有結果會更新訂單並寄信通知；請不要重複付款。', 'ys-paynow-payment' ),
+				'retry'     => __( '再試一次', 'ys-paynow-payment' ),
+				'look'      => __( '再查一次', 'ys-paynow-payment' ),
+				'again'     => __( '剛才沒有完成付款，重新付款', 'ys-paynow-payment' ),
+				'noApple'   => __( '這個裝置或瀏覽器不能使用 Apple Pay，請改用其他付款方式。', 'ys-paynow-payment' ),
+			),
+		);
+		wp_add_inline_script( self::HANDLE, 'window.ysPaynowPay = ' . wp_json_encode( $config ) . ';', 'before' );
+	}
+
+	/** 樣式；感謝頁與我的帳號也會用到 */
+	public static function style() {
+		wp_enqueue_style( self::HANDLE, YS_PAYNOW_PAYMENT_PLUGIN_URL . 'assets/css/ys-paynow-pay.css', array(), YS_PAYNOW_PAYMENT_VERSION );
+	}
+
+	/** 目前付款頁的訂單；鑰匙不對時沒有 */
+	private static function order(): ?\WC_Order {
+		$id = absint( get_query_var( 'order-pay' ) );
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 以訂單鑰匙核對。
+		$key   = isset( $_GET['key'] ) && is_string( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';
+		$order = $id && '' !== $key ? wc_get_order( $id ) : false;
+		return $order instanceof \WC_Order && hash_equals( (string) $order->get_order_key(), $key ) ? $order : null;
+	}
+
+	/**
+	 * 查前面送出的付款；同一張訂單正在處理時當成還不確定
+	 *
+	 * @param int $order_id 訂單編號。
+	 */
+	private static function settle( int $order_id ): string {
+		try {
+			return YSRecheck::settle( $order_id );
+		} catch ( YSLockBusyException $e ) {
+			return 'wait';
+		}
+	}
+
+	/** 等待時的說明 */
+	private static function wait_text(): string {
+		return __( '前一次付款還在確認結果，請先不要重複付款，稍等一下會自動更新。', 'ys-paynow-payment' );
+	}
+
+	/** 付款表單的語言 */
+	private static function locale(): string {
+		$site = determine_locale();
+		$map  = array(
+			'zh_CN' => 'zh_cn',
+			'ja'    => 'ja',
+		);
+		return $map[ $site ] ?? ( 0 === strpos( $site, 'zh' ) ? 'zh_tw' : 'en' );
+	}
+}

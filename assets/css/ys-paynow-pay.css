@@ -1,0 +1,226 @@
+/* YS PayNow 付款表單、繳費資訊、存過的卡片 */
+
+.ys-paynow-pay {
+	max-width: 560px;
+	margin: 0 0 1em;
+}
+
+.ys-paynow-total {
+	margin: 0 0 .75em;
+	font-size: 1.15em;
+	font-weight: 600;
+}
+
+.ys-paynow-total:empty,
+.ys-paynow-status[hidden] {
+	display: none;
+}
+
+.ys-paynow-status {
+	margin: 0 0 1em;
+	padding: .75em 1em;
+	border: 1px solid #d5dde2;
+	border-radius: 8px;
+	background: #f7f9fa;
+	color: #33424c;
+	line-height: 1.6;
+}
+
+.ys-paynow-status.is-error {
+	border-color: #e5b5b5;
+	background: #fdf3f3;
+	color: #8f1d1d;
+}
+
+.ys-paynow-status.is-busy::before {
+	content: "";
+	display: inline-block;
+	width: 1em;
+	height: 1em;
+	margin-inline-end: .6em;
+	border: 2px solid currentcolor;
+	border-inline-end-color: transparent;
+	border-radius: 50%;
+	vertical-align: -.15em;
+	animation: ys-paynow-spin .9s linear infinite;
+}
+
+@keyframes ys-paynow-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.ys-paynow-status.is-busy::before {
+		animation-duration: 4s;
+	}
+}
+
+.ys-paynow-form iframe {
+	display: block;
+	width: 100%;
+	margin: 0;
+}
+
+.ys-paynow-pay .ys-paynow-submit {
+	display: block;
+	width: 100%;
+	min-height: 48px;
+	margin: 1em 0 0;
+	font-size: 1.05em;
+	text-align: center;
+}
+
+.ys-paynow-pay .ys-paynow-submit[hidden] {
+	display: none;
+}
+
+.ys-paynow-pay .ys-paynow-submit:disabled {
+	opacity: .55;
+	cursor: progress;
+}
+
+.ys-paynow-switch {
+	margin: 1em 0 0;
+}
+
+/* Safari 會畫成官方的 Apple Pay 按鈕 */
+.ys-paynow-apple {
+	-webkit-appearance: -apple-pay-button;
+	-apple-pay-button-type: plain;
+	-apple-pay-button-style: black;
+	display: block;
+	width: 100%;
+	height: 48px;
+	cursor: pointer;
+}
+
+/* 結帳頁的付款視窗 */
+.ys-paynow-dialog {
+	box-sizing: border-box;
+	width: min(560px, calc(100vw - 24px));
+	max-height: calc(100vh - 24px);
+	max-height: calc(100dvh - 24px);
+	margin: auto;
+	padding: 24px;
+	border: 0;
+	border-radius: 12px;
+	background: #fff;
+	color: #22303a;
+	box-shadow: 0 12px 48px rgba(0, 0, 0, .28);
+	overflow-y: auto;
+}
+
+.ys-paynow-dialog::backdrop {
+	background: rgba(20, 28, 34, .6);
+}
+
+.ys-paynow-dialog h2 {
+	margin: 0 48px .6em 0;
+	font-size: 1.3em;
+	line-height: 1.4;
+}
+
+.ys-paynow-dialog .ys-paynow-pay {
+	max-width: none;
+	margin: 0;
+}
+
+.ys-paynow-dialog .ys-paynow-close {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	width: 44px;
+	height: 44px;
+	min-height: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	color: inherit;
+	font-size: 28px;
+	line-height: 44px;
+	cursor: pointer;
+}
+
+.ys-paynow-dialog .ys-paynow-close:hover,
+.ys-paynow-dialog .ys-paynow-close:focus-visible {
+	background: #eef2f4;
+}
+
+.ys-paynow-dialog .ys-paynow-close:disabled {
+	opacity: .3;
+	cursor: not-allowed;
+}
+
+/* 結帳頁的卡片選項 */
+.ys-paynow-consent label,
+.ys-paynow-cards label {
+	display: inline-flex;
+	gap: .5em;
+	align-items: baseline;
+	font-weight: 400;
+}
+
+.ys-paynow-cards {
+	margin: 0 0 1em;
+	padding: 0;
+	border: 0;
+}
+
+/* 繳費資訊 */
+.ys-paynow-codes {
+	margin: 0 0 2em;
+	padding: 20px;
+	border: 1px solid #c5d1d8;
+	border-radius: 10px;
+	background: #f8fafb;
+	color: #22303a;
+}
+
+.ys-paynow-codes h2 {
+	margin: 0 0 .6em;
+	font-size: 1.2em;
+}
+
+.ys-paynow-codes dl {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: .5em 1.25em;
+	margin: 0;
+}
+
+.ys-paynow-codes dt {
+	margin: 0;
+	font-weight: 400;
+	color: #55666f;
+}
+
+.ys-paynow-codes dd {
+	margin: 0;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.ys-paynow-codes p {
+	margin: 1em 0 0;
+}
+
+/* 我的帳號 → 付款方式 */
+.ys-paynow-default {
+	display: inline-block;
+	margin-inline-start: .5em;
+	padding: 0 .6em;
+	border-radius: 1em;
+	background: #dff2e7;
+	color: #14532f;
+	font-size: .8em;
+	line-height: 1.8;
+}
+
+.ys-paynow-hint {
+	margin: 1em 0;
+	font-size: .92em;
+}

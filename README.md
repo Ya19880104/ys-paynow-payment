@@ -1,0 +1,139 @@
+# YS PayNow Payment for WooCommerce
+
+整合 PayNow 金流至 WooCommerce：站內付、跳轉付款頁、訂閱自動扣款、退款，並自動帶入舊版 PayNow Payment 的設定。
+
+## 版本資訊
+
+**當前版本**：2.0.0
+**最後更新**：2026-12-24
+**開發者**：羊羊數位科技有限公司（YANGSHEEP DESIGN）
+**網站**：https://yangsheep.com.tw
+**命名空間**：`yangsheep\paynow\payment`
+
+需要 WordPress 5.8、WooCommerce 7.1、PHP 7.4 以上。支援 HPOS（高效能訂單儲存）、一般結帳與區塊結帳。
+
+---
+
+## 功能特色
+
+### 1. 站內付（顧客不離開網站）
+
+| 付款方式 | 代號 |
+|---|---|
+| 信用卡（會員可記住卡片） | `ys_paynow_credit` |
+| 信用卡定期扣款（WooCommerce Subscriptions） | `ys_paynow_credit_subscription` |
+| 信用卡分期 | `ys_paynow_installment` |
+| ATM 虛擬帳號 | `ys_paynow_atm` |
+| 超商代碼 | `ys_paynow_cvs` |
+| LINE Pay | `ys_paynow_linepay` |
+| Apple Pay | `ys_paynow_applepay` |
+
+卡號由 PayNow 的表單直接收取，不經過網站主機。
+
+### 2. 跳轉付款頁
+
+| 付款方式 | 代號 |
+|---|---|
+| 信用卡 | `paynow-credit` |
+| 信用卡分期 | `paynow-credit-installment` |
+| 虛擬帳號 | `paynow-virtual-account` |
+| WebATM | `paynow-webatm` |
+| ibon 代碼 | `paynow-ibon` |
+| 全家 FamiPort 代碼 | `paynow-famiport` |
+| icash Pay | `paynow-icash` |
+| 超商條碼 | `paynow-barcode` |
+| 銀聯卡 | `paynow-unionpay` |
+
+### 3. 接手舊版 PayNow Payment
+
+- 啟用時自動帶入商家代號、交易密碼、測試模式、除錯紀錄。
+- 付款方式的開關、名稱、說明、排序，以及 PayNow 後台的回傳網址都不用改。
+- 舊外掛還在運作時由它繼續處理，按一下才換手；舊設定只讀不改，隨時可以退回。
+- 同時適用「好用版擴充」內建的 PayNow 金流。
+
+### 4. 訂閱自動扣款
+
+- 首次付款時由 PayNow 記住卡片，之後每一期由主機扣款。
+- 扣款被拒時改用會員的預設卡；仍然失敗時，依 WooCommerce Subscriptions 的重試規則處理。
+- 不確定有沒有扣到時先查清楚，不會重複扣款。
+
+### 5. 訂單與退款
+
+- 在訂單頁直接退款，兩條路線都支援，也能退舊外掛收的款。
+- 訂單頁的「PayNow 付款資料」有付款紀錄、卡片末四碼、繳費資訊、退款進度，以及「向 PayNow 查詢」。
+- 虛擬帳號、超商代碼、條碼的繳費資訊會顯示在感謝頁、我的帳號與訂單信。
+- 加強付款結果驗證；沒收到通知時會自動向 PayNow 查詢。
+
+### 6. 會員卡片
+
+- 我的帳號 → 付款方式：設定預設卡、刪除、向 PayNow 同步。
+- 後台會員資料頁：卡片、自動扣款的訂閱、最近的付款。
+
+---
+
+## 設定
+
+電商工具箱 → PayNow 金流
+
+| 分頁 | 內容 |
+|---|---|
+| 一般設定 | 兩條付款路線的開關、逾期自動取消、付款表單主色、詳細紀錄 |
+| 站內付 | 測試與正式環境的公鑰、私鑰，各付款方式的開關 |
+| 跳轉付款頁 | 商家代號、交易密碼，各付款方式的開關 |
+| 訂閱扣款 | 自動扣款需要完成的項目 |
+| 付款確認 | 要填在 PayNow 後台的網址、還在等結果的訂單 |
+| 舊外掛轉移 | 接手、重新帶入舊設定 |
+
+下列功能要先請 PayNow 開通：站內付金鑰、存卡、執行付款 API（訂閱扣款與 Apple Pay）、LINE Pay、Apple Pay。
+
+---
+
+## 檔案結構
+
+```
+ys-paynow-payment/
+├── assets/
+│   ├── css/                          # 付款頁、後台樣式
+│   ├── js/
+│   │   ├── ys-paynow-pay.js          # 站內付表單（付款頁、結帳視窗）
+│   │   ├── ys-paynow-blocks.js       # 區塊結帳
+│   │   └── ys-paynow-admin.js        # 設定頁
+│   └── images/
+├── src/
+│   ├── YSPaynowPayment.php           # 主要類別
+│   ├── admin/                        # 工具箱選單、訂單區塊、會員卡片
+│   ├── api/                          # PayNow API 與回應解讀
+│   ├── blocks/                       # 區塊結帳
+│   ├── cron/                         # 自動補查
+│   ├── customer/                     # PayNow 顧客、存卡
+│   ├── frontend/                     # 付款頁、繳費資訊、我的帳號
+│   ├── gateways/                     # 付款方式
+│   ├── handlers/                     # 付款結果、退款、通知接收
+│   ├── settings/                     # 設定頁、舊外掛轉移
+│   ├── subscription/                 # 訂閱扣款
+│   └── utils/                        # 設定、訂單紀錄、鎖、金額、日期
+├── tests/                            # 單元測試：php tests/test-*.php
+├── vendor/                           # YS Plugin Hub Client
+└── ys-paynow-payment.php             # 主外掛檔案
+```
+
+---
+
+## 開發者
+
+| 過濾器 | 用途 |
+|---|---|
+| `ys_paynow_payment_appearance` | 站內付表單外觀（格式同 PayNow 元件的 `appearance`） |
+| `paynow_transaction_args_{付款方式代號}` | 跳轉付款送出的欄位（沿用舊外掛的名稱） |
+
+---
+
+## 更新紀錄
+
+### 2.0.0
+- 全新架構。
+- 新增站內付、LINE Pay、Apple Pay、訂閱自動扣款、會員存卡。
+- 新增 FamiPort、icash Pay、銀聯卡。
+- 新增訂單頁退款。
+- 加強付款結果驗證。
+- 自動帶入舊版 PayNow Payment 的設定。
