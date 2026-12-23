@@ -11,6 +11,7 @@
 
 namespace yangsheep\paynow\payment\settings;
 
+use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\utils\YSOptions;
 
 defined( 'ABSPATH' ) || exit;
@@ -47,6 +48,7 @@ final class YSLegacyMigration {
 	/** 啟用外掛時 */
 	public static function on_activation() {
 		self::run();
+		YSRecheck::resume();
 	}
 
 	/**

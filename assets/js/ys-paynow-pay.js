@@ -14,6 +14,8 @@
 	const text = cfg.text;
 	const EVERY = 5000; // 等結果時，幾毫秒問一次
 	const TIMES = 12; // 最多問幾次
+	const LOADING = 30000; // 付款表單最多載入多久
+	const SENDING = 60000; // 送出後最多等元件多久，之後改問主機
 
 	let sdk = null; // 元件只載入一次
 	let onMounted = null; // 表單畫好時要做的事
@@ -21,6 +23,16 @@
 
 	function sleep( ms ) {
 		return new Promise( ( done ) => setTimeout( done, ms ) );
+	}
+
+	/** 太久沒有完成就當作失敗 */
+	function within( ms, work ) {
+		return Promise.race( [
+			work,
+			sleep( ms ).then( () => {
+				throw new Error( 'timeout' );
+			} ),
+		] );
 	}
 
 	/** 這個裝置能不能用 Apple Pay */
@@ -82,8 +94,7 @@
 			this.order = { order_id: root.dataset.order, order_key: root.dataset.key };
 			this.onLock = onLock || ( () => {} );
 			this.attempt = '';
-			this.again = '';
-			this.round = 0;
+			this.round = 0; // 每次重新開始加一；回來晚了的舊動作看到不同就停
 
 			root.textContent = '';
 			this.total = this.add( root, 'p', 'ys-paynow-total' );
@@ -133,7 +144,7 @@
 				const reply = await fetch( cfg.ajax.replace( '%%endpoint%%', 'ys_paynow_' + step ), {
 					method: 'POST',
 					credentials: 'same-origin',
-					body: new URLSearchParams( Object.assign( { attempt: this.attempt, again: this.again }, this.order, extra ) ),
+					body: new URLSearchParams( Object.assign( { attempt: this.attempt }, this.order, extra ) ),
 				} );
 				return await reply.json();
 			} catch ( e ) {
@@ -141,16 +152,22 @@
 			}
 		}
 
-		/** 準備付款資料，畫出表單 */
-		async start( message ) {
+		/**
+		 * 準備付款資料，畫出表單
+		 *
+		 * @param {string}  [message] 表單上方要說的話。
+		 * @param {boolean} [again]   顧客說前一次沒有完成，要重新付款。
+		 */
+		async start( message, again ) {
 			const round = ++this.round;
+			this.onLock( false );
 			this.host.textContent = '';
 			this.offer( '' );
 			this.say( text.loading, 'busy' );
 
 			let data;
 			for ( let i = 0; ; i++ ) {
-				data = await this.ask( 'prepare' );
+				data = await this.ask( 'prepare', again && ! i ? { again: '1' } : {} );
 				if ( round !== this.round ) {
 					return;
 				}
@@ -162,13 +179,8 @@
 					return;
 				}
 				this.say( data.message, 'busy' );
-				if ( i >= 1 ) {
-					// 前一次的銀行驗證可能沒做完，讓顧客自己決定要不要重新付款。
-					this.offer( text.again, () => {
-						this.again = '1';
-						this.start();
-					} );
-				}
+				// 前一次的銀行驗證可能沒做完，讓顧客自己決定要不要重新付款。
+				this.offer( data.again && i >= 1 ? text.again : '', () => this.start( '', true ) );
 				await sleep( EVERY );
 				if ( round !== this.round ) {
 					return;
@@ -194,7 +206,7 @@
 		async form( data, message, round ) {
 			let restore = () => {};
 			try {
-				await loadSdk();
+				await within( LOADING, loadSdk() );
 				if ( round !== this.round ) {
 					return;
 				}
@@ -205,14 +217,16 @@
 					onMounted = done;
 				} );
 				window.PayNow.createPayment( { publicKey: data.publicKey, secret: data.secret, env: data.env } );
-				await window.PayNow.mount( '#ys-paynow-fields', {
+				const drawn = window.PayNow.mount( '#ys-paynow-fields', {
 					locale: cfg.locale,
 					appearance: cfg.appearance,
 					paymentMethods: data.methods,
 				} );
-				await Promise.race( [ mounted, sleep( 20000 ) ] );
+				await within( LOADING, Promise.all( [ drawn, mounted ] ) );
 			} catch ( e ) {
-				this.stop( text.broken, text.retry, () => this.start() );
+				if ( round === this.round ) {
+					this.stop( text.broken, text.retry, () => this.start() );
+				}
 				return;
 			} finally {
 				restore();
@@ -225,33 +239,44 @@
 
 		/** 按下付款 */
 		async pay() {
+			const round = this.round;
 			this.lock();
 			const ready = await this.ask( 'check' );
+			if ( round !== this.round ) {
+				return;
+			}
 			if ( ! ready.ok ) {
 				this.settle( ready );
 				return;
 			}
 
-			let failed = true;
+			let failed = false;
 			let reason = '';
 			try {
-				// 需要銀行驗證或到 LINE Pay 時，元件會直接換頁，不會往下走。
-				const reply = await window.PayNow.checkout();
+				// 需要銀行驗證或到 LINE Pay 時，元件會直接換頁，不會往下走；一直沒有回應就改問主機。
+				const reply = await Promise.race( [ window.PayNow.checkout(), sleep( SENDING ) ] );
 				const error = reply && reply.error;
-				failed = !! error;
 				if ( error ) {
+					failed = true;
 					reason = error.fields ? text.fields : text.refused.replace( '%s', error.message || '' );
 				}
 			} catch ( e ) {
+				failed = true;
 				reason = text.broken;
 			}
-			this.settle( await this.result( failed ), reason );
+			if ( round === this.round ) {
+				this.settle( await this.result( failed ), reason );
+			}
 		}
 
-		/** 向主機問結果，還沒有就繼續等 */
+		/** 向主機問結果，還沒有就繼續等；已經重新開始時沒有結果 */
 		async result( failed ) {
+			const round = this.round;
 			for ( let i = 0; ; i++ ) {
 				const answer = await this.ask( 'confirm', { ended: failed ? '1' : '' } );
+				if ( round !== this.round ) {
+					return null;
+				}
 				const open = answer.wait || answer.offline || ( answer.unpaid && ! failed );
 				if ( ! open || i >= TIMES ) {
 					return open ? { wait: true } : answer;
@@ -260,11 +285,17 @@
 					this.say( answer.message, 'busy' );
 				}
 				await sleep( EVERY );
+				if ( round !== this.round ) {
+					return null;
+				}
 			}
 		}
 
 		/** 依主機的回答決定下一步 */
 		settle( answer, reason ) {
+			if ( ! answer ) {
+				return;
+			}
 			if ( answer.redirect ) {
 				this.leave( answer.redirect );
 			} else if ( answer.reload ) {
@@ -306,35 +337,56 @@
 			// Apple 規定要在按下的當下開啟，中間不能等任何東西。
 			button.addEventListener( 'click', () => {
 				const Session = window.ApplePaySession;
-				const session = new Session( 3, request );
-				this.lock();
+				let over = false; // 我們自己關掉了，或顧客已經確認付款：之後畫面關閉都不是「顧客取消」
 
-				session.onvalidatemerchant = async () => {
-					const answer = await this.ask( 'apple_session' );
-					if ( answer.ok ) {
-						session.completeMerchantValidation( answer.session );
-					} else {
-						session.abort();
-						this.settle( answer );
-					}
-				};
-				session.oncancel = () => {
-					this.onLock( false );
-					this.say( text.cancelled );
-				};
-				session.onpaymentauthorized = async ( event ) => {
-					const bytes = new TextEncoder().encode( JSON.stringify( event.payment.token ) );
-					const token = window.btoa( Array.from( bytes, ( byte ) => String.fromCharCode( byte ) ).join( '' ) );
-					let answer = await this.ask( 'apple_pay', { token } );
-					const open = answer.wait || answer.offline;
-					session.completePayment( answer.redirect || open ? Session.STATUS_SUCCESS : Session.STATUS_FAILURE );
-					if ( open ) {
-						this.lock();
-						answer = await this.result( false );
-					}
+				const finish = ( answer ) => {
+					button.disabled = false;
 					this.settle( answer );
 				};
-				session.begin();
+
+				button.disabled = true;
+				this.lock();
+				try {
+					const session = new Session( 3, request );
+					session.onvalidatemerchant = async () => {
+						const answer = await this.ask( 'apple_session' );
+						if ( over ) {
+							return;
+						}
+						if ( answer.ok ) {
+							session.completeMerchantValidation( answer.session );
+							return;
+						}
+						over = true;
+						session.abort();
+						finish( answer );
+					};
+					session.oncancel = () => {
+						if ( ! over ) {
+							over = true;
+							button.disabled = false;
+							this.onLock( false );
+							this.say( text.cancelled );
+						}
+					};
+					session.onpaymentauthorized = async ( event ) => {
+						over = true;
+						const bytes = new TextEncoder().encode( JSON.stringify( event.payment.token ) );
+						const token = window.btoa( Array.from( bytes, ( byte ) => String.fromCharCode( byte ) ).join( '' ) );
+						const answer = await this.ask( 'apple_pay', { token } );
+						const open = answer.wait || answer.offline;
+						try {
+							session.completePayment( answer.redirect || open ? Session.STATUS_SUCCESS : Session.STATUS_FAILURE );
+						} catch ( e ) {
+							// 超過 30 秒時系統已經自己關掉畫面，結果仍然以主機為準。
+						}
+						finish( open ? await this.result( false ) : answer );
+					};
+					session.begin();
+				} catch ( e ) {
+					over = true;
+					finish( { error: text.noApple } );
+				}
 			} );
 		}
 	}

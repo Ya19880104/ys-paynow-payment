@@ -56,6 +56,15 @@ final class YSCustomers {
 	}
 
 	/**
+	 * 現在登入的是不是這張訂單的會員；存過的卡片只給本人用
+	 *
+	 * @param \WC_Order $order 訂單。
+	 */
+	public static function is_owner( $order ): bool {
+		return $order->get_user_id() && get_current_user_id() === (int) $order->get_user_id();
+	}
+
+	/**
 	 * 會員目前的 PayNow 顧客編號
 	 *
 	 * @param int    $user_id 會員編號。

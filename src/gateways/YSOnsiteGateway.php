@@ -206,6 +206,16 @@ class YSOnsiteGateway extends \WC_Payment_Gateway {
 		return $minimum <= 0 || YSAmount::at_checkout() >= $minimum;
 	}
 
+	/** Apple Pay 設定頁：網站上已經有別家放的驗證檔時提醒 */
+	public function admin_options() {
+		$file = ABSPATH . ltrim( YSOnsiteEndpoints::APPLE_FILE, '/' );
+		if ( self::APPLE_PAY === $this->id && is_readable( $file ) && trim( (string) file_get_contents( $file ) ) !== trim( (string) $this->get_option( 'domain_file' ) ) ) {
+			/* translators: %s: file path */
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( sprintf( __( '網站上已經有一個 Apple 網域驗證檔（%s），可能是別的金流外掛放的。Apple 會讀到那個檔案，下面貼的內容不會生效；一個網域只能放一份，要改用 PayNow 的，請先移走那個檔案。', 'ys-paynow-payment' ), YSOnsiteEndpoints::APPLE_FILE ) ) . '</p></div>';
+		}
+		parent::admin_options();
+	}
+
 	/** PayNow 的付款方式 */
 	public function api_methods(): array {
 		return array( $this->api_method );
@@ -282,28 +292,29 @@ class YSOnsiteGateway extends \WC_Payment_Gateway {
 	}
 
 	/**
-	 * 取得可以付款的 PayNow 付款；同一張訂單、同樣金額會沿用還沒付的那一筆
+	 * 取得可以付款的 PayNow 付款；同一張訂單、同樣金額會沿用還沒按過付款的那一筆
+	 *
+	 * 送出過的一律不沿用：上一次的失敗會留在 PayNow 那一筆上，沿用的話分不出是哪一次的結果。
 	 *
 	 * @param \WC_Order $order 訂單。
 	 * @return array{key:string,secret:string,env:string}|\WP_Error
 	 */
 	public function open_payment( $order ) {
 		$env   = YSOptions::onsite_env();
-		$binds = $order->get_user_id() && $this->binds_card( $order );
+		$binds = YSCustomers::is_owner( $order ) && $this->binds_card( $order );
 
-		foreach ( array_reverse( YSAttempts::all( $order ) ) as $attempt ) {
-			if ( $attempt['gateway'] !== $this->id || $attempt['env'] !== $env || (int) $attempt['amount'] !== YSAmount::of_order( $order ) || $attempt['auto'] ) {
-				continue;
-			}
-			if ( $binds !== ( '' !== $attempt['customer'] ) ) {
-				continue;
-			}
-			if ( ! in_array( $attempt['state'], array( YSAttempts::STATE_NEW, YSAttempts::STATE_SENT, YSAttempts::STATE_FAILED, YSAttempts::STATE_UNPAID ), true ) ) {
+		if ( self::SUBSCRIPTION === $this->id && ! $binds ) {
+			return new \WP_Error( 'login', __( '定期扣款要記住你的卡片，請先登入會員再付款。', 'ys-paynow-payment' ) );
+		}
+
+		foreach ( array_reverse( YSAttempts::in_state( $order, YSAttempts::STATE_NEW ) ) as $attempt ) {
+			if ( $attempt['gateway'] !== $this->id || $attempt['env'] !== $env || (int) $attempt['amount'] !== YSAmount::of_order( $order )
+				|| $attempt['auto'] || $binds !== ( '' !== $attempt['customer'] ) ) {
 				continue;
 			}
 			$answer = ( new YSPaynowApi( $env ) )->get_intent( $attempt['intent'] );
 			$intent = $answer['result'];
-			if ( 'ok' === $answer['outcome'] && 'draft' === strtolower( (string) ( $intent['status'] ?? '' ) ) && ! empty( $intent['secret'] ) ) {
+			if ( 'ok' === $answer['outcome'] && 'draft' === strtolower( (string) ( $intent['status'] ?? '' ) ) && empty( $intent['payment'] ) && ! empty( $intent['secret'] ) ) {
 				return array(
 					'key'    => $attempt['key'],
 					'secret' => (string) $intent['secret'],
@@ -313,7 +324,18 @@ class YSOnsiteGateway extends \WC_Payment_Gateway {
 			break;
 		}
 
-		return $this->create_payment( $order, $binds ? YSCustomers::for_order( $order, $env ) : '' );
+		$customer = $binds ? YSCustomers::for_order( $order, $env ) : '';
+		if ( self::SUBSCRIPTION === $this->id && '' === $customer ) {
+			// 沒有顧客編號就存不了卡，收了首期、下一期卻扣不到款，所以先不讓顧客付。
+			$order->add_order_note( __( 'PayNow 沒有建立這位會員的資料，存不了卡片，所以沒有開放付款。請客人稍後再試；一直這樣時請聯絡 PayNow。', 'ys-paynow-payment' ) );
+			return new \WP_Error( 'no_customer', self::sorry() );
+		}
+		return $this->create_payment( $order, $customer );
+	}
+
+	/** 建立不了付款時給顧客看的話 */
+	private static function sorry(): string {
+		return __( '目前無法建立付款，請稍後再試，或改用其他付款方式。', 'ys-paynow-payment' );
 	}
 
 	/**
@@ -325,8 +347,6 @@ class YSOnsiteGateway extends \WC_Payment_Gateway {
 	 * @return array|\WP_Error
 	 */
 	public function create_payment( $order, string $customer = '', bool $auto = false ) {
-		$sorry = __( '目前無法建立付款，請稍後再試，或改用其他付款方式。', 'ys-paynow-payment' );
-
 		if ( YSAttempts::too_many( $order ) ) {
 			return new \WP_Error( 'too_many', __( '這張訂單今天嘗試付款的次數太多，請明天再試，或聯絡店家。', 'ys-paynow-payment' ) );
 		}
@@ -366,14 +386,14 @@ class YSOnsiteGateway extends \WC_Payment_Gateway {
 		if ( 'ok' !== $answer['outcome'] || empty( $intent['id'] ) || empty( $intent['secret'] ) ) {
 			/* translators: %s: reason */
 			$order->add_order_note( sprintf( __( '無法建立 PayNow 付款：%s', 'ys-paynow-payment' ), '' !== $answer['message'] ? $answer['message'] : __( 'PayNow 沒有說明原因', 'ys-paynow-payment' ) ) );
-			return new \WP_Error( 'create_failed', $sorry );
+			return new \WP_Error( 'create_failed', self::sorry() );
 		}
 
 		// 訂閱一定要能存卡，否則下一期扣不到款。
 		if ( self::SUBSCRIPTION === $this->id && true !== ( $intent['meta']['allowUseCardToken'] ?? null ) ) {
 			$order->add_order_note( __( 'PayNow 還沒有替這個商家開通存卡功能，所以不能使用定期扣款。請聯絡 PayNow 開通。', 'ys-paynow-payment' ) );
 			YSLogger::warning( 'PayNow 沒有開通存卡，定期扣款不能使用', array( 'order' => $order->get_id(), 'env' => $env ) );
-			return new \WP_Error( 'no_card_token', $sorry );
+			return new \WP_Error( 'no_card_token', self::sorry() );
 		}
 
 		YSOrderLock::run(

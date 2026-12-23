@@ -1,8 +1,8 @@
 <?php
 /**
- * 「我的帳號 → 付款方式」：卡片樣式、同步按鈕
+ * 「我的帳號 → 付款方式」：標出預設的卡片、同步按鈕
  *
- * 不覆蓋 WooCommerce 的範本，佈景主題或 YS Shopline 換過範本時也能一起用。
+ * 不覆蓋 WooCommerce 的範本，也不接管欄位，佈景主題、YS Shopline 或其他金流的卡片都能一起用。
  *
  * @package yangsheep\paynow\payment
  */
@@ -25,24 +25,16 @@ final class YSAccountCards {
 	 */
 	public static function init() {
 		add_action( 'template_redirect', array( __CLASS__, 'sync' ) );
-		add_action( 'woocommerce_account_payment_methods_column_method', array( __CLASS__, 'card' ) );
+		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'style' ) );
 		add_action( 'woocommerce_after_account_payment_methods', array( __CLASS__, 'actions' ) );
 	}
 
-	/**
-	 * 一張卡
-	 *
-	 * @param array $method WooCommerce 整理好的一列。
-	 */
-	public static function card( $method ) {
-		YSPayPage::style();
-		$brand = wc_get_credit_card_type_label( (string) ( $method['method']['brand'] ?? '' ) );
-		$last4 = (string) ( $method['method']['last4'] ?? '' );
-		echo '<span class="ys-paynow-card"><strong>' . esc_html( trim( $brand . ( '' !== $last4 ? ' •••• ' . $last4 : '' ) ) ) . '</strong>';
-		if ( ! empty( $method['is_default'] ) ) {
-			echo ' <span class="ys-paynow-default">' . esc_html__( '預設', 'ys-paynow-payment' ) . '</span>';
+	/** 預設的卡片後面加上「預設」；WooCommerce 只有給那一列一個類別，沒有寫出來 */
+	public static function style() {
+		if ( is_wc_endpoint_url( 'payment-methods' ) ) {
+			YSPayPage::style();
+			wp_add_inline_style( YSPayPage::HANDLE, '.account-payment-methods-table .default-payment-method .woocommerce-PaymentMethod--method::after{content:' . wp_json_encode( __( '預設', 'ys-paynow-payment' ), JSON_UNESCAPED_UNICODE ) . '}' );
 		}
-		echo '</span>';
 	}
 
 	/** 列表下方的說明與同步按鈕 */

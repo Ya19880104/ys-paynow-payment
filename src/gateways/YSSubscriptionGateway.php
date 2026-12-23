@@ -57,11 +57,16 @@ final class YSSubscriptionGateway extends YSOnsiteGateway {
 		return true;
 	}
 
+	/** 定期扣款的說明；結帳前一定要讓顧客看到 */
+	public static function consent_text(): string {
+		return __( '付款後 PayNow 會記住這張卡，之後每一期自動扣款；你可以隨時在「我的帳號」取消訂閱或刪除卡片。', 'ys-paynow-payment' );
+	}
+
 	/** 結帳頁內容 */
 	public function payment_fields() {
 		if ( ! $this->needs_saved_card() ) {
 			echo wp_kses_post( wpautop( wptexturize( $this->description ) ) );
-			echo '<p class="ys-paynow-consent">' . esc_html__( '付款後 PayNow 會記住這張卡，之後每一期自動扣款；你可以隨時在「我的帳號」取消訂閱或刪除卡片。', 'ys-paynow-payment' ) . '</p>';
+			echo '<p class="ys-paynow-consent">' . esc_html( self::consent_text() ) . '</p>';
 			return;
 		}
 

@@ -2,7 +2,7 @@
 /**
  * 區塊結帳
  *
- * 結帳頁只顯示名稱、說明、「記住卡片」；訂單成立後到付款頁輸入付款資料。
+ * 結帳頁只顯示名稱、說明、卡片選項；訂單成立後到付款頁輸入付款資料。
  *
  * @package yangsheep\paynow\payment
  */
@@ -13,6 +13,7 @@ use Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodTyp
 use yangsheep\paynow\payment\customer\YSCards;
 use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
 use yangsheep\paynow\payment\gateways\YSRedirectGateway;
+use yangsheep\paynow\payment\gateways\YSSubscriptionGateway;
 use yangsheep\paynow\payment\utils\YSOptions;
 
 defined( 'ABSPATH' ) || exit;
@@ -81,6 +82,17 @@ final class YSBlocksMethod extends AbstractPaymentMethodType {
 				'label'   => YSOnsiteGateway::saved_card_label( $has ),
 				'checked' => $has,
 			);
+		}
+		if ( $this->gateway instanceof YSSubscriptionGateway ) {
+			$data['consent'] = YSSubscriptionGateway::consent_text();
+			$data['choose']  = __( '選擇扣款的卡片', 'ys-paynow-payment' );
+			$data['cards']   = array();
+			foreach ( YSCards::of_user( get_current_user_id() ) as $card ) {
+				$data['cards'][] = array(
+					'id'    => (string) $card->get_id(),
+					'label' => $card->get_display_name(),
+				);
+			}
 		}
 		return $data;
 	}

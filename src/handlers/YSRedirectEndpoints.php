@@ -29,9 +29,9 @@ final class YSRedirectEndpoints {
 	const ONLINE  = 'paynow_payment';
 	const OFFLINE = 'paynow_payment_offline';
 
-	/** 會用到的欄位，其他一律不看 */
+	/** 會用到的欄位，其他一律不看；交易編號在官方文件有兩種拼法 */
 	const FIELDS = array(
-		'method', 'WebNo', 'BuysafeNo', 'PassCode', 'OrderNo', 'TotalPrice', 'TranStatus', 'ErrDesc', 'PayType',
+		'method', 'WebNo', 'BuysafeNo', 'BuySafeNo', 'PassCode', 'OrderNo', 'TotalPrice', 'TranStatus', 'ErrDesc', 'PayType',
 		'Note1', 'pan_no4', 'Pan_no4', 'installment', 'ATMNo', 'BankCode', 'NewDate', 'DueDate', 'CodeType',
 		'IBONNO', 'FamiPortNo', 'icashpayno', 'icashpayurl', 'BarCode1', 'BarCode2', 'BarCode3',
 	);
@@ -52,27 +52,11 @@ final class YSRedirectEndpoints {
 	 */
 	public static function receive() {
 		$post = self::fields();
+		list( $code, $outcome, $order ) = self::handle( $post );
 
-		if ( ! YSRedirectApi::verify( $post, YSOptions::web_no(), YSOptions::trans_password() )
-			|| ( ! empty( $post['WebNo'] ) && strtoupper( $post['WebNo'] ) !== YSOptions::web_no() ) ) {
-			YSLogger::warning( 'PayNow 付款結果的檢查碼不符，沒有處理', array( 'attempt' => $post['OrderNo'] ?? '' ) );
-			self::refuse( 400 );
+		if ( ! $order ) {
+			self::refuse( $code );
 		}
-
-		$result = self::read( $post );
-		try {
-			$order = null === $result->amount ? false : self::find_order( $post );
-			if ( ! $order ) {
-				YSLogger::warning( 'PayNow 付款結果找不到對應的訂單', array( 'attempt' => $post['OrderNo'], 'state' => $result->state ) );
-				self::refuse( 404 );
-			}
-			$outcome = YSPaymentApplier::apply( $order->get_id(), $post['OrderNo'], $result, 'notice' );
-			YSRecheck::start( $order->get_id(), $post['OrderNo'] );
-		} catch ( YSLockBusyException $e ) {
-			$outcome = YSPaymentApplier::UNKNOWN;
-			$order   = wc_get_order( (int) $post['Note1'] );
-		}
-
 		if ( self::is_server( $post ) ) {
 			// 沒處理完時不回 1，PayNow 才會再送。
 			self::reply( YSPaymentApplier::UNKNOWN === $outcome ? 503 : 200, YSPaymentApplier::UNKNOWN === $outcome ? '0' : '1' );
@@ -83,6 +67,39 @@ final class YSRedirectEndpoints {
 	}
 
 	/**
+	 * 核對並處理一個結果
+	 *
+	 * @param array $post 欄位。
+	 * @return array{0:int,1:string,2:\WC_Order|null} 狀態碼、付款結果、訂單；不能處理時沒有訂單。
+	 */
+	public static function handle( array $post ): array {
+		if ( ! YSRedirectApi::verify( $post, YSOptions::web_no(), YSOptions::trans_password() )
+			|| ( ! empty( $post['WebNo'] ) && strtoupper( $post['WebNo'] ) !== YSOptions::web_no() ) ) {
+			YSLogger::warning( 'PayNow 付款結果的檢查碼不符，沒有處理', array( 'attempt' => $post['OrderNo'] ?? '' ) );
+			return array( 400, '', null );
+		}
+
+		$key    = $post['OrderNo'];
+		$result = self::read( $post );
+		$order  = null === $result->amount ? null : self::find_order( $key, $post['Note1'] ?? '' );
+		if ( ! $order ) {
+			YSLogger::warning( 'PayNow 付款結果找不到對應的訂單', array( 'attempt' => $key, 'state' => $result->state ) );
+			return array( 404, '', null );
+		}
+
+		try {
+			if ( ! YSAttempts::get( $order, $key ) ) {
+				YSAttempts::adopt( $order );
+			}
+			$outcome = YSPaymentApplier::apply( $order->get_id(), $key, $result, 'notice' );
+			YSRecheck::start( $order->get_id(), $key );
+		} catch ( YSLockBusyException $e ) {
+			$outcome = YSPaymentApplier::UNKNOWN;
+		}
+		return array( 200, $outcome, $order );
+	}
+
+	/**
 	 * 整理 PayNow 送來的欄位
 	 *
 	 * @param array $post 已核對檢查碼的欄位。
@@ -90,11 +107,12 @@ final class YSRedirectEndpoints {
 	public static function read( array $post ): YSPaymentResult {
 		$type   = str_pad( $post['PayType'] ?? '', 2, '0', STR_PAD_LEFT );
 		$last4  = $post['pan_no4'] ?? ( $post['Pan_no4'] ?? '' );
+		$txn    = $post['BuysafeNo'] ?? ( $post['BuySafeNo'] ?? '' );
 		$result = YSPaymentResult::make(
 			YSPaymentResult::PAID,
 			array(
 				'amount' => YSAmount::parse( $post['TotalPrice'] ?? '' ),
-				'txn'    => preg_match( '/^\d{10,25}$/D', $post['BuysafeNo'] ?? '' ) ? $post['BuysafeNo'] : '',
+				'txn'    => preg_match( '/^\d{10,25}$/D', $txn ) ? $txn : '',
 				'card'   => array_filter(
 					array(
 						'last4'        => preg_match( '/^\d{4}$/D', $last4 ) ? $last4 : '',
@@ -167,25 +185,35 @@ final class YSRedirectEndpoints {
 	/**
 	 * 找到這個單號的訂單
 	 *
-	 * 新外掛送出的付款一定有紀錄。舊外掛送出的沒有，單號就是訂單編號，在這裡補一筆紀錄。
+	 * 官方文件的超商條碼通知沒有 Note1，所以再用單號裡的訂單編號找；換過訂單編號的外掛，用 WooCommerce 查詢訂單的過濾器換回來。
 	 *
-	 * @param array $post 欄位。
-	 * @return \WC_Order|false
+	 * @param string $key  單號。
+	 * @param string $note Note1，送出時放的是訂單 ID。
 	 */
-	private static function find_order( array $post ) {
-		$id    = ctype_digit( $post['Note1'] ?? '' ) ? (int) $post['Note1'] : 0;
-		$order = $id ? wc_get_order( $id ) : false;
-		if ( ! $order instanceof \WC_Order ) {
-			return false;
+	private static function find_order( string $key, string $note ): ?\WC_Order {
+		$number = (string) preg_replace( '/-[0-9A-F]{5}P$/D', '', $key );
+		foreach ( array( $note, $number, apply_filters( 'woocommerce_shortcode_order_tracking_order_id', $number ) ) as $id ) {
+			$order = is_scalar( $id ) && ctype_digit( (string) $id ) ? wc_get_order( (int) $id ) : false;
+			if ( $order instanceof \WC_Order && self::is_payment_of( $order, $key ) ) {
+				return $order;
+			}
 		}
+		return null;
+	}
 
-		$key     = $post['OrderNo'];
+	/**
+	 * 這個單號是不是這張訂單送出的
+	 *
+	 * 新外掛送出的付款一定有紀錄；舊外掛送出的沒有，單號就是訂單編號。
+	 *
+	 * @param \WC_Order $order 訂單。
+	 * @param string    $key   單號。
+	 */
+	private static function is_payment_of( $order, string $key ): bool {
 		$attempt = YSAttempts::get( $order, $key );
-		if ( $attempt ) {
-			return YSAttempts::REDIRECT === $attempt['route'] ? $order : false;
-		}
-
-		return (string) $order->get_order_number() === $key && YSRedirectGateway::knows( $order->get_payment_method() ) ? YSAttempts::adopt( $order ) : false;
+		return $attempt
+			? YSAttempts::REDIRECT === $attempt['route']
+			: (string) $order->get_order_number() === $key && YSRedirectGateway::knows( $order->get_payment_method() );
 	}
 
 	/**

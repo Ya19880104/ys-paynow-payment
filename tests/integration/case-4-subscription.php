@@ -1,0 +1,273 @@
+<?php
+// 訂閱：綁卡、續扣、換卡
+
+use yangsheep\paynow\payment\cron\YSRecheck;
+use yangsheep\paynow\payment\customer\YSCards;
+use yangsheep\paynow\payment\customer\YSCustomers;
+use yangsheep\paynow\payment\subscription\YSSubscriptions;
+use yangsheep\paynow\payment\utils\YSAttempts;
+use yangsheep\paynow\payment\utils\YSOrderMeta;
+
+$gateways = WC()->payment_gateways()->payment_gateways();
+$gateway  = $gateways['ys_paynow_credit_subscription'];
+
+$subscribe = function ( $user, $total = 300 ) use ( $gateway ) {
+	$order        = make_order( 'ys_paynow_credit_subscription', $total, $user );
+	$subscription = wcs_create_subscription(
+		array(
+			'order_id'         => $order->get_id(),
+			'customer_id'      => $user,
+			'billing_period'   => 'month',
+			'billing_interval' => 1,
+			'start_date'       => gmdate( 'Y-m-d H:i:s' ),
+		)
+	);
+	$fee = new WC_Order_Item_Fee();
+	$fee->set_name( '每月訂閱' );
+	$fee->set_total( '300' );
+	$fee->set_tax_status( 'none' );
+	$subscription->add_item( $fee );
+	$subscription->set_address( $order->get_address( 'billing' ), 'billing' );
+	$subscription->calculate_totals( false );
+	$subscription->set_payment_method( $gateway );
+	$subscription->update_dates( array( 'next_payment' => gmdate( 'Y-m-d H:i:s', time() + MONTH_IN_SECONDS ) ) );
+	$subscription->save();
+	$GLOBALS['pnp']['orders'][] = $subscription->get_id();
+	return array( $order, $subscription );
+};
+$renew = function ( $subscription ) {
+	$order = wcs_create_renewal_order( wcs_get_subscription( $subscription->get_id() ) );
+	$GLOBALS['pnp']['orders'][] = $order->get_id();
+	$order->set_payment_method( WC()->payment_gateways()->payment_gateways()['ys_paynow_credit_subscription'] );
+	$order->save();
+	return $order;
+};
+$charge = function ( $order ) {
+	WC_Subscriptions_Payment_Gateways::trigger_gateway_renewal_payment_hook( wc_get_order( $order->get_id() ) );
+};
+$status = function ( $subscription ) {
+	return wcs_get_subscription( $subscription->get_id() )->get_status();
+};
+
+title( '首次付款並綁卡' );
+$user = make_user();
+wp_set_current_user( $user );
+list( $order, $subscription ) = $subscribe( $user );
+$attempt = send_onsite( $order );
+$create  = YSPaynowMock::last( 'create' );
+$person  = YSPaynowMock::last( 'customer' );
+ok( '帶顧客編號', ! empty( $create['customer'] ) );
+same( '顧客資料', array( '測試', '王', '0912345678', '886' ), array( $person['first_name'], $person['last_name'], $person['phone_number'], $person['phone_code'] ) );
+YSPaynowMock::set( 'cards', array( array( 'token' => 'card-token-A', 'suffix' => '4242', 'card_type' => 'VISA' ) ) );
+YSPaynowMock::succeed( $attempt['intent'] );
+step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
+same( '訂單入帳、訂閱啟用', array( 'processing', 'active' ), array( fresh( $order )->get_status(), $status( $subscription ) ) );
+$cards = YSCards::of_user( $user );
+same( '存了一張卡', 1, count( $cards ) );
+$card = reset( $cards );
+same( '卡片內容', array( 'card-token-A', '4242', 'ys_paynow_credit_subscription', true ), array( $card->get_token(), $card->get_last4(), $card->get_gateway_id(), $card->is_default() ) );
+same( '訂閱綁到卡片', 'card-token-A', wcs_get_subscription( $subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) );
+same( '訂閱上沒有付款紀錄', array(), YSAttempts::all( wcs_get_subscription( $subscription->get_id() ) ) );
+same( '訂閱外掛認得這張卡在使用', 1, count( WCS_Payment_Tokens::get_subscriptions_from_token( $card ) ) );
+
+title( '續扣成功' );
+$renewal = $renew( $subscription );
+same( '下一期沒有帶到舊的付款紀錄', array( array(), '', '' ), array( YSAttempts::all( $renewal ), (string) $renewal->get_meta( YSOrderMeta::CARD ), (string) $renewal->get_transaction_id() ) );
+YSPaynowMock::set( 'charge', array( 'success' ) );
+$charge( $renewal );
+$body = YSPaynowMock::last( 'charge' );
+same( '用綁定的卡扣款', array( 'CreditCard', 'token', 'card-token-A' ), array( $body['paymentMethodType'], $body['paymentMethodData']['card']['cardMode'], $body['paymentMethodData']['card']['cardToken'] ) );
+same( '入帳', array( 'processing', 'active', 1 ), array( fresh( $renewal )->get_status(), $status( $subscription ), completed( $renewal ) ) );
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '同一期再觸發不會再扣', $count, YSPaynowMock::count( 'charge' ) );
+
+title( '續扣：扣到了但沒有收到回應' );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'paid_but_timeout' ) );
+$charge( $renewal );
+same( '查到就入帳', 'processing', fresh( $renewal )->get_status() );
+
+title( '續扣：結果不明' );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'timeout' ) );
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '保留訂單', 'on-hold', fresh( $renewal )->get_status() );
+$charge( $renewal );
+same( '再觸發也不扣第二次', $count + 1, YSPaynowMock::count( 'charge' ) );
+$attempt = attempt( $renewal );
+ok( '排了補查', as_next_scheduled_action( YSRecheck::HOOK, array( $renewal->get_id(), $attempt['key'], 0 ), YSRecheck::GROUP ) );
+YSPaynowMock::succeed( $attempt['intent'] );
+YSRecheck::run( $renewal->get_id(), $attempt['key'], 0 );
+same( '補查入帳', array( 'processing', 'active' ), array( fresh( $renewal )->get_status(), $status( $subscription ) ) );
+
+title( '續扣：結果不明，後來確定失敗' );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'timeout' ) );
+$charge( $renewal );
+$attempt = attempt( $renewal );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'failed', 'payment' => array( 'status' => 'Failed' ) ) );
+YSRecheck::run( $renewal->get_id(), $attempt['key'], 0 );
+same( '改成失敗', 'failed', fresh( $renewal )->get_status() );
+ok( '訂閱暫停', in_array( $status( $subscription ), array( 'on-hold', 'active' ), true ) );
+echo '    （訂閱狀態：', $status( $subscription ), "）\n";
+YSPaynowMock::set( 'charge', array( 'success' ) );
+$charge( $renewal );
+same( '重試成功', array( 'processing', 'active' ), array( fresh( $renewal )->get_status(), $status( $subscription ) ) );
+
+title( '續扣：綁定的卡被拒，改用預設卡' );
+$second = new \yangsheep\paynow\payment\customer\YSCardToken();
+$second->set_token( 'card-token-B' );
+$second->set_gateway_id( 'ys_paynow_credit_subscription' );
+$second->set_user_id( $user );
+$second->set_last4( '5555' );
+$second->set_card_type( 'MASTERCARD' );
+$second->set_customer( YSCustomers::of( $user, 'sandbox' ) );
+$second->set_env( 'sandbox' );
+$second->save();
+WC_Payment_Tokens::set_users_default( $user, $second->get_id() );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'declined', 'success' ) );
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '試兩張', $count + 2, YSPaynowMock::count( 'charge' ) );
+same( '第二張是預設卡', 'card-token-B', YSPaynowMock::last( 'charge' )['paymentMethodData']['card']['cardToken'] );
+same( '入帳', 'processing', fresh( $renewal )->get_status() );
+same( '備註有原因', 1, notes( $renewal, '自動扣款沒有成功' ) );
+
+title( '續扣：兩張都被拒' );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'declined' ) );
+$charge( $renewal );
+same( '失敗', array( 'failed', true ), array( fresh( $renewal )->get_status(), fresh( $renewal )->needs_payment() ) );
+echo '    （訂閱狀態：', $status( $subscription ), "）\n";
+
+title( '續扣失敗後顧客自己付' );
+$attempt = send_onsite( fresh( $renewal ) );
+ok( '重新綁卡', '' !== $attempt['customer'] );
+YSPaynowMock::set( 'cards', array( array( 'token' => 'card-token-C', 'suffix' => '9999', 'card_type' => 'JCB' ), array( 'token' => 'card-token-A', 'suffix' => '4242', 'card_type' => 'VISA' ) ) );
+YSPaynowMock::succeed( $attempt['intent'], array(), array( 'lastFourDigitsOfCard' => '9999', 'cardType' => 'JCB' ) );
+step( 'confirm', $renewal, array( 'attempt' => $attempt['key'] ) );
+same( '入帳並恢復', array( 'processing', 'active' ), array( fresh( $renewal )->get_status(), $status( $subscription ) ) );
+same( '訂閱改綁新卡', 'card-token-C', wcs_get_subscription( $subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) );
+
+title( '續扣：PayNow 沒有開通' );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'forbidden' ) );
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '只試一次', $count + 1, YSPaynowMock::count( 'charge' ) );
+same( '失敗並說明', array( 'failed', 1 ), array( fresh( $renewal )->get_status(), notes( $renewal, '還沒有開通主機扣款' ) ) );
+
+title( '續扣時客人正在自己付' );
+$renewal = $renew( $subscription );
+$attempt = send_onsite( fresh( $renewal ) );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'processing', 'payment' => array( 'status' => 'Processing' ) ) );
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '訂單不動，也不扣款', array( 'pending', $count ), array( fresh( $renewal )->get_status(), YSPaynowMock::count( 'charge' ) ) );
+$charge( $renewal );
+same( '排了晚點再扣，只排一次', 1, on_plan( YSSubscriptions::RETRY, array( $renewal->get_id() ) ) );
+age( $renewal, $attempt['key'], 1000 );
+YSPaynowMock::set( 'charge', array( 'success' ) );
+YSSubscriptions::charge_later( $renewal->get_id() );
+same( '客人沒有做完：晚點扣款成功', array( 'processing', $count + 1 ), array( fresh( $renewal )->get_status(), YSPaynowMock::count( 'charge' ) ) );
+YSSubscriptions::charge_later( $renewal->get_id() );
+same( '已經付清就不再扣', $count + 1, YSPaynowMock::count( 'charge' ) );
+
+title( '建立扣款的同時客人按了付款' );
+$renewal = $renew( $subscription );
+$ready   = step( 'prepare', $renewal );
+$inside  = null;
+YSPaynowMock::$before['create'] = function () use ( $renewal, $ready, &$inside ) {
+	YSPaynowMock::$before = array();
+	$inside               = step( 'check', $renewal, array( 'attempt' => $ready['attempt'] ) );
+};
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '讓客人付，不自動扣款', array( array( 'ok' => true ), $count, 'pending', 1 ), array( $inside, YSPaynowMock::count( 'charge' ), fresh( $renewal )->get_status(), on_plan( YSSubscriptions::RETRY, array( $renewal->get_id() ) ) ) );
+YSPaynowMock::succeed( attempt( $renewal, $ready['attempt'] )['intent'] );
+YSSubscriptions::charge_later( $renewal->get_id() );
+same( '客人付成功：入帳，不再扣款', array( 'processing', $count ), array( fresh( $renewal )->get_status(), YSPaynowMock::count( 'charge' ) ) );
+
+title( '等著晚點再扣時，客人取消了訂閱' );
+list( , $other ) = $subscribe( $user );
+$other->update_status( 'active' );
+$renewal = $renew( $other );
+wcs_get_subscription( $other->get_id() )->update_status( 'cancelled' );
+$count = YSPaynowMock::count( 'charge' );
+YSSubscriptions::charge_later( $renewal->get_id() );
+same( '不扣款', $count, YSPaynowMock::count( 'charge' ) );
+
+title( '首期 0 元、換卡' );
+$_POST = array( 'ys_paynow_card' => (string) $second->get_id() );
+list( $free, $free_subscription ) = $subscribe( $user, 0 );
+$result = $gateway->process_payment( $free->get_id() );
+same( '不用刷卡', array( 'success', 'card-token-B' ), array( $result['result'], wcs_get_subscription( $free_subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) ) );
+$result = $gateway->process_payment( $subscription->get_id() );
+same( '換卡', array( 'success', 'card-token-B' ), array( $result['result'], wcs_get_subscription( $subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) ) );
+$stranger = make_user();
+$foreign  = new \yangsheep\paynow\payment\customer\YSCardToken();
+$foreign->set_token( 'card-token-X' );
+$foreign->set_gateway_id( 'ys_paynow_credit_subscription' );
+$foreign->set_user_id( $stranger );
+$foreign->set_last4( '0000' );
+$foreign->set_customer( 'cus-x' );
+$foreign->set_env( 'sandbox' );
+$foreign->save();
+$_POST   = array( 'ys_paynow_card' => (string) $foreign->get_id() );
+$refused = false;
+try {
+	$gateway->process_payment( $subscription->get_id() );
+} catch ( \Exception $e ) {
+	$refused = true;
+}
+same( '不能用別人的卡', array( true, 'card-token-B' ), array( $refused, wcs_get_subscription( $subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) ) );
+$_POST = array();
+
+title( '同步卡片、刪卡' );
+$known = count( YSCards::of_user( $user ) );
+YSPaynowMock::set( 'cards', array( array( 'token' => 'card-token-D', 'suffix' => '1234', 'card_type' => 'VISA' ), array( 'token' => 'card-token-A', 'suffix' => '4242', 'card_type' => 'VISA' ) ) );
+same( '補上本站沒有的', array( 1, $known + 1 ), array( YSCards::sync( $user ), count( YSCards::of_user( $user ) ) ) );
+same( '再同步沒有新的', 0, YSCards::sync( $user ) );
+YSPaynowMock::set( 'rules', array( 'cards' => 'down' ) );
+same( '問不到', null, YSCards::sync( $user ) );
+YSPaynowMock::set( 'rules', array() );
+$second->delete();
+same( '刪卡後換顧客編號', '', YSCustomers::of( $user, 'sandbox' ) );
+
+title( '定期扣款一定要記得住卡片' );
+$newcomer = make_user();
+wp_set_current_user( $newcomer );
+list( $order ) = $subscribe( $newcomer );
+YSPaynowMock::set( 'rules', array( 'customer' => 'down' ) );
+$creates = YSPaynowMock::count( 'create' );
+ok( '建立不了會員資料：不讓顧客付', isset( step( 'prepare', $order )['error'] ) );
+same( '有備註，沒有建立付款', array( 1, $creates ), array( notes( $order, '存不了卡片' ), YSPaynowMock::count( 'create' ) ) );
+YSPaynowMock::set( 'rules', array() );
+same( '恢復後可以付', true, step( 'prepare', $order )['ok'] ?? null );
+wp_set_current_user( 0 );
+ok( '沒有登入不能付', false !== strpos( step( 'prepare', $order )['error'] ?? '', '登入' ) );
+wp_set_current_user( $user );
+ok( '別的會員也不能付', false !== strpos( step( 'prepare', $order )['error'] ?? '', '登入' ) );
+
+title( 'PayNow 沒有開通存卡' );
+YSPaynowMock::set( 'card_token_open', false );
+list( $order ) = $subscribe( $user );
+ok( '不讓顧客付', isset( step( 'prepare', $order )['error'] ) );
+same( '告訴店家', 1, notes( $order, '開通存卡' ) );
+YSPaynowMock::set( 'card_token_open', true );
+
+title( '會員記住卡片（一次付清）' );
+$order  = make_order( 'ys_paynow_credit', 800, $user );
+$_POST  = array( 'ys_paynow_save_card' => '1' );
+$gateways['ys_paynow_credit']->process_payment( $order->get_id() );
+$_POST  = array();
+$attempt = send_onsite( $order );
+ok( '帶顧客編號', '' !== $attempt['customer'] );
+$order  = make_order( 'ys_paynow_credit', 800, $user );
+$gateways['ys_paynow_credit']->process_payment( $order->get_id() );
+$attempt = send_onsite( $order );
+same( '沒勾就不帶', '', $attempt['customer'] );
+wp_set_current_user( 0 );

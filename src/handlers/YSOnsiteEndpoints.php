@@ -12,6 +12,7 @@ namespace yangsheep\paynow\payment\handlers;
 
 use yangsheep\paynow\payment\api\YSPaynowApi;
 use yangsheep\paynow\payment\cron\YSRecheck;
+use yangsheep\paynow\payment\frontend\YSPayPage;
 use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
 use yangsheep\paynow\payment\utils\YSAmount;
 use yangsheep\paynow\payment\utils\YSAttempts;
@@ -95,7 +96,8 @@ final class YSOnsiteEndpoints {
 	/**
 	 * 取得並核對訂單；不合格時回傳錯誤內容
 	 *
-	 * 規則和 WooCommerce 付款頁相同：訂單鑰匙要對，會員的訂單要本人登入。
+	 * 規則和 WooCommerce 結帳後的付款頁相同：以訂單鑰匙核對，不必登入（從 LINE Pay 跳回來時常常換了瀏覽器）。
+	 * 存過的卡片只給登入的本人用，見 YSOnsiteGateway::open_payment()。
 	 *
 	 * @return \WC_Order|array
 	 */
@@ -109,9 +111,6 @@ final class YSOnsiteEndpoints {
 		if ( ! $order instanceof \WC_Order || ! hash_equals( (string) $order->get_order_key(), $key ) || '' === $key ) {
 			return self::error( __( '付款連結無效，請回到訂單重新付款。', 'ys-paynow-payment' ) );
 		}
-		if ( ! current_user_can( 'pay_for_order', $id ) ) {
-			return self::error( __( '這是會員的訂單，請先登入再付款。', 'ys-paynow-payment' ) );
-		}
 		return $order;
 	}
 
@@ -121,14 +120,18 @@ final class YSOnsiteEndpoints {
 	 * @param \WC_Order $order 訂單。
 	 */
 	private static function prepare( $order ): array {
-		$state = YSRecheck::settle( $order->get_id(), '', self::is_again() );
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- 訂單鑰匙已核對。
+		if ( ! empty( $_POST['again'] ) ) {
+			YSPayPage::restart( $order->get_id() );
+		}
+		$state = YSRecheck::settle( $order->get_id() );
 		$order = YSOrderLock::fresh( $order->get_id() );
 
 		if ( 'done' === $state || YSPaymentApplier::is_paid( $order ) || $order->has_status( 'on-hold' ) ) {
 			return self::go( $order->get_checkout_order_received_url() );
 		}
-		if ( 'wait' === $state ) {
-			return self::wait();
+		if ( 'clear' !== $state ) {
+			return self::wait( 'open' === $state );
 		}
 
 		$gateway = self::gateway_of( $order );
@@ -165,23 +168,23 @@ final class YSOnsiteEndpoints {
 	}
 
 	/**
-	 * 按下付款時、真的送出之前再確認一次
+	 * 按下付款時、真的送出之前再確認一次；一個付款單號只能送出一次
 	 *
 	 * @param \WC_Order $order 訂單。
 	 */
 	private static function check( $order ): array {
 		$key   = self::requested_key();
-		$state = YSRecheck::settle( $order->get_id(), $key, self::is_again() );
+		$since = time();
+		$state = YSRecheck::settle( $order->get_id() );
 
-		if ( 'wait' === $state ) {
-			return self::wait();
-		}
-
-		$state = 'done' === $state ? 'done' : YSOrderLock::run(
+		$state = 'clear' !== $state ? $state : YSOrderLock::run(
 			$order->get_id(),
-			function ( $order ) use ( $key ) {
+			function ( $order ) use ( $key, $since ) {
 				if ( YSPaymentApplier::is_paid( $order ) ) {
 					return 'done';
+				}
+				if ( YSAttempts::sent_since( $order, $since ) ) {
+					return 'wait'; // 另一個分頁剛好也按下付款。
 				}
 
 				$attempt = YSAttempts::get( $order, $key );
@@ -189,7 +192,7 @@ final class YSOnsiteEndpoints {
 					|| YSAttempts::ONSITE !== $attempt['route']
 					|| $attempt['gateway'] !== $order->get_payment_method()
 					|| (int) $attempt['amount'] !== YSAmount::of_order( $order )
-					|| in_array( $attempt['state'], array( YSAttempts::STATE_WAITING, YSAttempts::STATE_EXPIRED ), true ) ) {
+					|| YSAttempts::STATE_NEW !== $attempt['state'] ) {
 					return 'reload';
 				}
 
@@ -205,8 +208,11 @@ final class YSOnsiteEndpoints {
 		if ( 'reload' === $state ) {
 			return array(
 				'reload'  => true,
-				'message' => __( '訂單內容有變動，已重新載入付款資料，請再確認一次金額。', 'ys-paynow-payment' ),
+				'message' => __( '付款資料已經更新，請確認金額後再付一次。', 'ys-paynow-payment' ),
 			);
+		}
+		if ( 'ok' !== $state ) {
+			return self::wait( 'open' === $state );
 		}
 
 		YSRecheck::start( $order->get_id(), $key );
@@ -235,8 +241,9 @@ final class YSOnsiteEndpoints {
 	 */
 	private static function apple_session( $order ): array {
 		$gateway = self::gateway_of( $order );
-		$session = $gateway && YSOnsiteGateway::APPLE_PAY === $gateway->id
-			? ( new YSPaynowApi() )->apple_session( trim( (string) $gateway->get_option( 'merchant_identifier' ) ), $gateway->apple_name(), (string) wp_parse_url( home_url(), PHP_URL_HOST ) )
+		$attempt = YSAttempts::get( $order, self::requested_key() );
+		$session = $attempt && $gateway && YSOnsiteGateway::APPLE_PAY === $gateway->id
+			? ( new YSPaynowApi( $attempt['env'] ) )->apple_session( trim( (string) $gateway->get_option( 'merchant_identifier' ) ), $gateway->apple_name(), (string) wp_parse_url( home_url(), PHP_URL_HOST ) )
 			: array();
 		return $session
 			? array(
@@ -473,12 +480,6 @@ final class YSOnsiteEndpoints {
 		return isset( $_POST['attempt'] ) && is_string( $_POST['attempt'] ) ? preg_replace( '/[^A-Za-z0-9]/', '', $_POST['attempt'] ) : '';
 	}
 
-	/** 顧客說前一次沒有完成，要重新付款 */
-	private static function is_again(): bool {
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- 訂單鑰匙已核對。
-		return ! empty( $_POST['again'] );
-	}
-
 	/**
 	 * 回跳網址的專用代碼
 	 *
@@ -499,10 +500,13 @@ final class YSOnsiteEndpoints {
 
 	/**
 	 * 請瀏覽器等一下再問
+	 *
+	 * @param bool $can_restart 顧客可不可以說前一次沒有做完，要重新付款。
 	 */
-	private static function wait(): array {
+	private static function wait( bool $can_restart = false ): array {
 		return array(
 			'wait'    => true,
+			'again'   => $can_restart,
 			'message' => __( '正在向 PayNow 確認付款結果，請不要關閉頁面，也不要重複付款。', 'ys-paynow-payment' ),
 		);
 	}

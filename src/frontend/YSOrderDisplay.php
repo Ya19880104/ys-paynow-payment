@@ -78,11 +78,13 @@ final class YSOrderDisplay {
 		}
 
 		if ( $is_plain ) {
-			echo "\n" . esc_html( $info['title'] ) . "\n";
+			$lines = array( $info['title'] );
 			foreach ( $info['rows'] as $label => $value ) {
-				echo esc_html( $label . '：' . $value ) . "\n";
+				$lines[] = $label . '：' . $value;
 			}
-			echo esc_html( $info['hint'] ) . "\n" . esc_url( $info['url'] ) . "\n\n";
+			$lines[] = $info['hint'];
+			$lines[] = esc_url_raw( $info['url'] );
+			echo "\n" . wp_strip_all_tags( implode( "\n", $lines ) ) . "\n\n"; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 純文字信，網址不能轉成 HTML 寫法。
 			return;
 		}
 
@@ -155,6 +157,17 @@ final class YSOrderDisplay {
 			return array();
 		}
 
+		$due = ! empty( $codes['due'] ) ? YSDates::text( (int) $codes['due'] ) : (string) ( $codes['due_text'] ?? '' );
+		if ( ! empty( $codes['due'] ) && (int) $codes['due'] < time() ) {
+			return array(
+				'title' => __( '繳費期限已過', 'ys-paynow-payment' ),
+				'rows'  => array( __( '繳費期限', 'ys-paynow-payment' ) => $due ),
+				'hint'  => __( '原本的繳費資訊不能再使用。已經繳費的不用處理，入帳後會自動更新訂單；還沒繳費的，請重新下單。', 'ys-paynow-payment' ),
+				'url'   => '',
+				'link'  => '',
+			);
+		}
+
 		$rows = array();
 		$url  = '';
 		$link = '';
@@ -185,8 +198,8 @@ final class YSOrderDisplay {
 				$link = __( '打開繳費條碼', 'ys-paynow-payment' );
 		}
 
-		$rows[ __( '繳費金額', 'ys-paynow-payment' ) ] = 'NT$' . number_format( YSAmount::of_order( $order ) );
-		$due = ! empty( $codes['due'] ) ? YSDates::text( (int) $codes['due'] ) : (string) ( $codes['due_text'] ?? '' );
+		// 帳號和代碼的金額在取號時就固定了，之後改訂單不會跟著變。
+		$rows[ __( '繳費金額', 'ys-paynow-payment' ) ] = 'NT$' . number_format( $attempt ? (int) $attempt['amount'] : YSAmount::of_order( $order ) );
 		if ( '' !== $due ) {
 			$rows[ __( '繳費期限', 'ys-paynow-payment' ) ] = $due;
 		}

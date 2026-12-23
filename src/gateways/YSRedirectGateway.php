@@ -15,6 +15,7 @@ use yangsheep\paynow\payment\frontend\YSPayPage;
 use yangsheep\paynow\payment\handlers\YSRefunds;
 use yangsheep\paynow\payment\utils\YSAmount;
 use yangsheep\paynow\payment\utils\YSAttempts;
+use yangsheep\paynow\payment\utils\YSLockBusyException;
 use yangsheep\paynow\payment\utils\YSOptions;
 use yangsheep\paynow\payment\utils\YSOrderLock;
 
@@ -148,7 +149,12 @@ final class YSRedirectGateway extends \WC_Payment_Gateway {
 	 * @param int $order_id 訂單編號。
 	 */
 	public function receipt_page( $order_id ) {
-		$fields = YSOrderLock::run( (int) $order_id, array( $this, 'open_payment' ) );
+		try {
+			$fields = YSOrderLock::run( (int) $order_id, array( $this, 'open_payment' ) );
+		} catch ( YSLockBusyException $e ) {
+			YSPayPage::waiting( $order_id );
+			return;
+		}
 		if ( is_wp_error( $fields ) ) {
 			wc_print_notice( $fields->get_error_message(), 'error' );
 			return;

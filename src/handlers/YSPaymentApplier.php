@@ -170,19 +170,19 @@ final class YSPaymentApplier {
 		$attempt['confirmed'] = $result->confirmed ? time() : 0;
 		$attempt['message']   = '';
 
-		self::store_card( $order, $attempt, $result );
-
 		// 付款以前訂單就已經是付清的。
 		if ( self::is_paid( $order ) ) {
 			$attempt['flag'] = 'duplicate';
 			if ( '' === (string) $order->get_transaction_id() ) {
+				// 店家自己改成已付款的訂單，補上這一筆的資料。
 				$order->set_transaction_id( $result->txn );
+				self::store_card( $order, $attempt, $result );
 			}
 			self::raise(
 				$order,
 				sprintf(
 					/* translators: 1: amount, 2: payment number, 3: transaction number, 4: order status */
-					__( 'PayNow 收到付款 NT$%1$s（單號 %2$s，交易編號 %3$s），但這張訂單在這之前已經是「%4$s」。如果是你手動改成已付款，不用處理；如果客人付了兩次，請退掉其中一筆。', 'ys-paynow-payment' ),
+					__( 'PayNow 收到付款 NT$%1$s（單號 %2$s，交易編號 %3$s），但這張訂單在這之前已經是「%4$s」。如果是你手動改成已付款，不用處理；如果客人付了兩次，請到 PayNow 後台退掉其中一筆。', 'ys-paynow-payment' ),
 					number_format( $attempt['amount'] ),
 					$attempt['key'],
 					$result->txn,
@@ -192,6 +192,8 @@ final class YSPaymentApplier {
 			self::save( $order, $attempt );
 			return self::DUPLICATE;
 		}
+
+		self::store_card( $order, $attempt, $result );
 
 		$problem = self::problem( $order, $attempt, $result );
 		if ( '' !== $problem ) {
@@ -222,6 +224,7 @@ final class YSPaymentApplier {
 			return self::UNKNOWN;
 		}
 		self::warn_repeat( $order, $attempt, $result );
+		self::warn_earlier( $order, $attempt['key'] );
 
 		// 錢已經入帳，存卡失敗不能影響訂單。
 		try {
@@ -277,6 +280,21 @@ final class YSPaymentApplier {
 	}
 
 	/**
+	 * 之前有一筆收到、還在等店家核對的付款時，提醒這張訂單收了兩筆
+	 *
+	 * @param \WC_Order $order 訂單。
+	 * @param string    $key   這一次的單號。
+	 */
+	private static function warn_earlier( $order, string $key ) {
+		foreach ( YSAttempts::in_state( $order, YSAttempts::STATE_PAID ) as $other ) {
+			if ( $other['key'] !== $key && self::REVIEW === $other['flag'] ) {
+				/* translators: 1: amount, 2: payment number, 3: transaction number */
+				self::raise( $order, sprintf( __( '這張訂單收了兩筆錢：這次的付款已經入帳，之前還有一筆待核對的 NT$%1$s（單號 %2$s，交易編號 %3$s）。請到 PayNow 後台退掉多收的那一筆。', 'ys-paynow-payment' ), number_format( $other['amount'] ), $other['key'], $other['txn'] ) );
+			}
+		}
+	}
+
+	/**
 	 * 已取號，等顧客繳費
 	 *
 	 * @param \WC_Order       $order   訂單。
@@ -290,14 +308,24 @@ final class YSPaymentApplier {
 
 		$first            = YSAttempts::STATE_WAITING !== $attempt['state'];
 		$attempt['state'] = YSAttempts::STATE_WAITING;
-		$attempt['due']   = (int) ( $result->codes['due'] ?? $attempt['due'] );
 		if ( '' !== $result->txn ) {
 			$attempt['txn'] = $result->txn;
 		}
 
-		if ( $result->codes ) {
-			$order->update_meta_data( YSOrderMeta::CODES, array_merge( $result->codes, array( 'key' => $attempt['key'], 'env' => $attempt['env'] ) ) );
+		// 跳轉付款的繳費資訊由客人的瀏覽器帶回來。沒帶到時只查得出「取過號」：繼續查到繳費為止，訂單不改，客人仍然可以重新付款。
+		if ( ! $result->codes ) {
+			if ( $first ) {
+				/* translators: 1: payment number, 2: transaction number */
+				$order->add_order_note( sprintf( __( 'PayNow 顯示客人已經取號，但繳費資訊沒有傳回本站（單號 %1$s，交易編號 %2$s）。客人照 PayNow 頁面上的資訊繳費後會自動入帳；沒有記下來的話，可以用付款連結重新付款。', 'ys-paynow-payment' ), $attempt['key'], $attempt['txn'] ) );
+			}
+			self::save( $order, $attempt );
+			return self::WAITING;
 		}
+
+		$known          = $order->get_meta( YSOrderMeta::CODES );
+		$first          = ! is_array( $known ) || ( $known['key'] ?? '' ) !== $attempt['key'];
+		$attempt['due'] = (int) ( $result->codes['due'] ?? 0 );
+		$order->update_meta_data( YSOrderMeta::CODES, array_merge( $result->codes, array( 'key' => $attempt['key'], 'env' => $attempt['env'] ) ) );
 		if ( YSAttempts::REDIRECT === $attempt['route'] ) {
 			self::store_old_fields( $order, $attempt, $result, 'F' );
 		}
@@ -351,7 +379,7 @@ final class YSPaymentApplier {
 		// 自動續扣當場失敗時還會試下一張卡，由續扣流程決定訂單狀態。
 		$to_failed = $attempt['auto']
 			? 'renewal' !== $source && $order->has_status( array( 'pending', 'on-hold' ) )
-			: YSAttempts::REDIRECT === $attempt['route'] && $order->has_status( 'pending' );
+			: YSAttempts::REDIRECT === $attempt['route'] && $order->has_status( 'pending' ) && $order->get_payment_method() === $attempt['gateway'];
 		if ( $to_failed ) {
 			$order->set_status( 'failed', $note );
 		} else {
@@ -365,6 +393,8 @@ final class YSPaymentApplier {
 	/**
 	 * 過了繳費期限
 	 *
+	 * 客人已經改用別的付款方式、還有別筆在等結果，或已經收到錢待核對時，只記錄，不取消訂單。
+	 *
 	 * @param \WC_Order $order   訂單。
 	 * @param array     $attempt 這一次付款。
 	 */
@@ -372,8 +402,8 @@ final class YSPaymentApplier {
 		$attempt['state'] = YSAttempts::STATE_EXPIRED;
 		YSAttempts::put( $order, $attempt );
 
-		$open = YSAttempts::in_state( $order, YSAttempts::STATE_SENT, YSAttempts::STATE_WAITING );
-		if ( ! $open && ! self::is_paid( $order ) && $order->has_status( array( 'pending', 'on-hold' ) ) ) {
+		$others = YSAttempts::in_state( $order, YSAttempts::STATE_SENT, YSAttempts::STATE_WAITING, YSAttempts::STATE_PAID );
+		if ( ! $others && $order->get_payment_method() === $attempt['gateway'] && ! self::is_paid( $order ) && $order->has_status( array( 'pending', 'on-hold' ) ) ) {
 			$note = __( 'PayNow 繳費期限已過，沒有收到付款。', 'ys-paynow-payment' );
 			if ( YSOptions::is_yes( 'cancel_expired', 'yes' ) ) {
 				$order->set_status( 'cancelled', $note );

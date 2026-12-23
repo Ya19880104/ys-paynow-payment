@@ -17,9 +17,12 @@
 		}
 	}
 
-	/** 說明與「記住卡片」 */
-	function Content( { method, eventRegistration, emitResponse } ) {
+	/** 說明、「記住卡片」、定期扣款要用的卡片 */
+	function Content( { method, billing, eventRegistration, emitResponse } ) {
 		const [ save, setSave ] = useState( !! ( method.saveCard && method.saveCard.checked ) );
+		const [ card, setCard ] = useState( method.cards && method.cards.length ? method.cards[ 0 ].id : '' );
+		// 首期 0 元不會刷卡，只能從存過的卡片選。
+		const isFree = !! ( method.cards && billing && billing.cartTotal && 0 === billing.cartTotal.value );
 		const onSetup = eventRegistration && ( eventRegistration.onPaymentSetup || eventRegistration.onPaymentProcessing );
 
 		useEffect( () => {
@@ -28,14 +31,30 @@
 			}
 			return onSetup( () => ( {
 				type: emitResponse.responseTypes.SUCCESS,
-				meta: { paymentMethodData: { ys_paynow_save_card: save ? '1' : '' } },
+				meta: { paymentMethodData: { ys_paynow_save_card: save ? '1' : '', ys_paynow_card: isFree ? card : '' } },
 			} ) );
-		}, [ onSetup, emitResponse, save ] );
+		}, [ onSetup, emitResponse, save, card, isFree ] );
 
 		return el(
 			'div',
 			null,
 			method.description && el( 'p', null, decodeEntities( method.description ) ),
+			method.consent && ! isFree && el( 'p', { className: 'ys-paynow-consent' }, method.consent ),
+			isFree &&
+				el(
+					'fieldset',
+					{ className: 'ys-paynow-cards' },
+					el( 'legend', null, method.choose ),
+					method.cards.map( ( item ) =>
+						el(
+							'label',
+							{ key: item.id, style: { display: 'block' } },
+							el( 'input', { type: 'radio', name: 'ys_paynow_card', checked: card === item.id, onChange: () => setCard( item.id ) } ),
+							' ',
+							item.label
+						)
+					)
+				),
 			method.saveCard &&
 				el(
 					'label',

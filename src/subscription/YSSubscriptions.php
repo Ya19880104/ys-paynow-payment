@@ -26,6 +26,9 @@ final class YSSubscriptions {
 
 	const GATEWAY = YSOnsiteGateway::SUBSCRIPTION;
 
+	/** 晚一點再扣：客人正在自己付款，或訂單正在處理 */
+	const RETRY = 'ys_paynow_payment_renewal_retry';
+
 	/** 是否有安裝 WooCommerce Subscriptions */
 	public static function is_active(): bool {
 		return class_exists( 'WC_Subscriptions' ) && function_exists( 'wcs_get_subscriptions_for_order' );
@@ -39,6 +42,7 @@ final class YSSubscriptions {
 			return;
 		}
 		add_action( 'woocommerce_scheduled_subscription_payment_' . self::GATEWAY, array( __CLASS__, 'charge_renewal' ), 10, 2 );
+		add_action( self::RETRY, array( __CLASS__, 'charge_later' ) );
 		add_filter( 'wc_subscriptions_object_data', array( __CLASS__, 'keep_order_data_apart' ) );
 		add_filter( 'woocommerce_subscription_payment_meta', array( __CLASS__, 'payment_meta' ), 10, 2 );
 		add_action( 'woocommerce_subscription_validate_payment_meta_' . self::GATEWAY, array( __CLASS__, 'validate_payment_meta' ), 10, 2 );
@@ -124,25 +128,57 @@ final class YSSubscriptions {
 	/**
 	 * 到期自動扣款
 	 *
-	 * 先弄清楚這張訂單之前送出的扣款，再用綁定的卡；PayNow 明確說沒扣成，才改用會員的預設卡。
-	 * 結果不明時先保留訂單並補查，不扣第二次。
-	 *
 	 * @param float     $amount 金額。
 	 * @param \WC_Order $order  續訂訂單。
 	 */
 	public static function charge_renewal( $amount, $order ) {
-		$order_id = $order->get_id();
-
 		try {
-			$state = YSRecheck::settle( $order_id );
+			self::renew( $order->get_id() );
 		} catch ( YSLockBusyException $e ) {
-			$state = 'wait';
+			self::later( $order->get_id() );
 		}
+	}
+
+	/**
+	 * 晚一點再扣（排程）；這段時間客人已經付了、取消訂閱或改了付款方式，就不扣
+	 *
+	 * @param int $order_id 訂單編號。
+	 */
+	public static function charge_later( $order_id ) {
+		$order = YSOrderLock::fresh( (int) $order_id );
+		if ( ! $order || ! $order->needs_payment() || self::GATEWAY !== $order->get_payment_method() ) {
+			return;
+		}
+		foreach ( wcs_get_subscriptions_for_renewal_order( $order ) as $subscription ) {
+			if ( $subscription->has_status( array( 'active', 'on-hold' ) ) && ! $subscription->is_manual() ) {
+				self::charge_renewal( $order->get_total(), $order );
+				return;
+			}
+		}
+	}
+
+	/**
+	 * 扣一期
+	 *
+	 * 先弄清楚這張訂單之前送出的付款，再用綁定的卡；PayNow 明確說沒扣成，才改用會員的預設卡。
+	 * 結果不明時先保留訂單並補查，不扣第二次。
+	 *
+	 * @param int $order_id 訂單編號。
+	 * @throws YSLockBusyException 訂單正在處理。
+	 */
+	private static function renew( int $order_id ) {
+		$since = time();
+		$state = YSRecheck::settle( $order_id );
 		if ( 'done' === $state ) {
 			return;
 		}
-		if ( 'wait' === $state ) {
-			self::hold( $order_id );
+		if ( 'clear' !== $state ) {
+			// 前一次自動扣款還沒有結果：保留訂單。客人正在自己付款：訂單不動，晚一點再看。
+			if ( self::is_charging( $order_id ) ) {
+				self::hold( $order_id );
+			} else {
+				self::later( $order_id );
+			}
 			return;
 		}
 
@@ -158,9 +194,13 @@ final class YSSubscriptions {
 		}
 
 		foreach ( $cards as $card ) {
-			list( $outcome, $message ) = self::charge( $order, $card );
+			list( $outcome, $message ) = self::charge( $order, $card, $since );
 
 			if ( in_array( $outcome, YSPaymentApplier::MONEY_IN, true ) ) {
+				return;
+			}
+			if ( 'busy' === $outcome ) {
+				self::later( $order_id );
 				return;
 			}
 			if ( 'stop' === $outcome ) {
@@ -184,9 +224,10 @@ final class YSSubscriptions {
 	 *
 	 * @param \WC_Order   $order 續訂訂單。
 	 * @param YSCardToken $card  卡片。
-	 * @return array{0:string,1:string} 結果、原因；stop＝不是卡片的問題，不用試下一張。
+	 * @param int         $since 開始處理這一期的時間。
+	 * @return array{0:string,1:string} 結果、原因；stop＝不是卡片的問題，不用試下一張；busy＝別人先送出了付款。
 	 */
-	private static function charge( $order, YSCardToken $card ): array {
+	private static function charge( $order, YSCardToken $card, int $since ): array {
 		$opened = self::gateway()->create_payment( $order, $card->get_customer(), true );
 		if ( is_wp_error( $opened ) ) {
 			return array( 'stop', __( '無法建立 PayNow 付款。', 'ys-paynow-payment' ) );
@@ -196,12 +237,19 @@ final class YSSubscriptions {
 		$order_id = $order->get_id();
 		$attempt  = YSOrderLock::run(
 			$order_id,
-			function ( $order ) use ( $opened ) {
+			function ( $order ) use ( $opened, $since ) {
+				// 建立付款要花時間，這段時間客人可能自己付了，或另一個排程也在扣。
+				if ( YSPaymentApplier::is_paid( $order ) || YSAttempts::sent_since( $order, $since ) ) {
+					return null;
+				}
 				$attempt = YSAttempts::mark_sent( $order, YSAttempts::get( $order, $opened['key'] ) );
 				$order->save();
 				return $attempt;
 			}
 		);
+		if ( ! $attempt ) {
+			return array( 'busy', '' );
+		}
 		YSRecheck::start( $order_id, $attempt['key'] );
 
 		$done = YSServerCharge::run(
@@ -253,15 +301,51 @@ final class YSSubscriptions {
 	}
 
 	/**
+	 * 有沒有自動扣款還在等結果
+	 *
+	 * @param int $order_id 訂單編號。
+	 */
+	private static function is_charging( int $order_id ): bool {
+		foreach ( YSAttempts::in_state( YSOrderLock::fresh( $order_id ), YSAttempts::STATE_SENT ) as $attempt ) {
+			if ( $attempt['auto'] ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 15 分鐘後再扣；已經排了就不重複
+	 *
+	 * @param int $order_id 訂單編號。
+	 */
+	private static function later( int $order_id ) {
+		$next = array(
+			'hook'     => self::RETRY,
+			'args'     => array( $order_id ),
+			'group'    => YSRecheck::GROUP,
+			'status'   => \ActionScheduler_Store::STATUS_PENDING,
+			'per_page' => 1,
+		);
+		if ( ! as_get_scheduled_actions( $next, 'ids' ) ) {
+			as_schedule_single_action( time() + YSRecheck::HOLD_SECONDS, self::RETRY, array( $order_id ), YSRecheck::GROUP );
+		}
+	}
+
+	/**
 	 * 結果不明：保留訂單，等補查
 	 *
 	 * @param int $order_id 訂單編號。
 	 */
 	private static function hold( int $order_id ) {
-		$order = YSOrderLock::fresh( $order_id );
-		if ( $order && $order->has_status( array( 'pending', 'failed' ) ) ) {
-			$order->update_status( 'on-hold', __( '已送出扣款，還在等 PayNow 的結果，不會重複扣款。', 'ys-paynow-payment' ) );
-		}
+		YSOrderLock::run(
+			$order_id,
+			function ( $order ) {
+				if ( ! YSPaymentApplier::is_paid( $order ) && $order->has_status( array( 'pending', 'failed' ) ) ) {
+					$order->update_status( 'on-hold', __( '已送出扣款，還在等 PayNow 的結果，不會重複扣款。', 'ys-paynow-payment' ) );
+				}
+			}
+		);
 	}
 
 	/**
@@ -271,15 +355,19 @@ final class YSSubscriptions {
 	 * @param string $reason   原因。
 	 */
 	private static function fail( int $order_id, string $reason ) {
-		$order = YSOrderLock::fresh( $order_id );
-		if ( ! $order || YSPaymentApplier::is_paid( $order ) ) {
-			return;
-		}
-		if ( $order->has_status( 'failed' ) ) {
-			$order->add_order_note( $reason );
-			return;
-		}
-		$order->update_status( 'failed', $reason );
+		YSOrderLock::run(
+			$order_id,
+			function ( $order ) use ( $reason ) {
+				if ( YSPaymentApplier::is_paid( $order ) ) {
+					return;
+				}
+				if ( $order->has_status( 'failed' ) ) {
+					$order->add_order_note( $reason );
+				} else {
+					$order->update_status( 'failed', $reason );
+				}
+			}
+		);
 	}
 
 	/*

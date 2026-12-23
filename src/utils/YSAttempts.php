@@ -92,17 +92,43 @@ final class YSAttempts {
 	}
 
 	/**
-	 * 真正付清這張訂單的那一次（重複付款、待核對的不算）
+	 * 付清這張訂單的那一次
 	 *
-	 * @param \WC_Abstract_Order $order 訂單。
+	 * 收過好幾筆時，以訂單上的交易編號為準；對不到才取第一筆不是重複付款的。
+	 *
+	 * @param \WC_Order $order 訂單。
 	 */
 	public static function paid( $order ): ?array {
-		foreach ( self::in_state( $order, self::STATE_PAID ) as $attempt ) {
+		$list = self::in_state( $order, self::STATE_PAID );
+		$txn  = (string) $order->get_transaction_id();
+		foreach ( $list as $attempt ) {
+			if ( '' !== $txn && (string) $attempt['txn'] === $txn ) {
+				return $attempt;
+			}
+		}
+		foreach ( $list as $attempt ) {
 			if ( 'duplicate' !== $attempt['flag'] ) {
 				return $attempt;
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * 從某個時間之後，有沒有別的程序送出付款、還沒有結果
+	 *
+	 * 送出前先查前一次的結果要花時間，這段時間另一個分頁或排程可能已經送出。在訂單鎖裡再看一次。
+	 *
+	 * @param \WC_Abstract_Order $order 訂單。
+	 * @param int                $since 開始處理的時間。
+	 */
+	public static function sent_since( $order, int $since ): bool {
+		foreach ( self::in_state( $order, self::STATE_SENT ) as $attempt ) {
+			if ( (int) $attempt['sent'] >= $since && ! $attempt['let_go'] ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -127,6 +153,7 @@ final class YSAttempts {
 				'due'       => 0,       // 繳費期限
 				'flag'      => '',      // duplicate、review
 				'auto'      => false,   // 主機自動扣款（訂閱續扣）
+				'let_go'    => 0,       // 顧客說這一次沒有做完、要重新付款的時間
 				'customer'  => '',      // PayNow 顧客編號；有帶才會存卡
 				'message'   => '',
 			),
@@ -193,7 +220,8 @@ final class YSAttempts {
 				if ( count( $list ) <= self::KEEP ) {
 					break;
 				}
-				if ( in_array( $item['state'], array( self::STATE_UNPAID, self::STATE_EXPIRED ), true ) ) {
+				if ( in_array( $item['state'], array( self::STATE_UNPAID, self::STATE_EXPIRED ), true )
+					|| ( self::STATE_FAILED === $item['state'] && (int) $item['sent'] < time() - DAY_IN_SECONDS ) ) {
 					unset( $list[ $key ] );
 				}
 			}
@@ -203,14 +231,31 @@ final class YSAttempts {
 	}
 
 	/**
+	 * 顧客說前面送出的沒有做完，要重新付款（由呼叫的人存檔）
+	 *
+	 * 之後不再因為它們擋住付款；結果照樣繼續查，真的收到錢也會照樣處理。
+	 *
+	 * @param \WC_Abstract_Order $order 訂單。
+	 */
+	public static function let_go( $order ) {
+		foreach ( self::in_state( $order, self::STATE_SENT ) as $attempt ) {
+			if ( ! $attempt['auto'] ) {
+				$attempt['let_go'] = time();
+				self::put( $order, $attempt );
+			}
+		}
+	}
+
+	/**
 	 * 標記為已送出，並留下「還沒有結果」的記號（由呼叫的人存檔）
 	 *
 	 * @param \WC_Abstract_Order $order   訂單。
 	 * @param array              $attempt 紀錄。
 	 */
 	public static function mark_sent( $order, array $attempt ): array {
-		$attempt['state'] = self::STATE_SENT;
-		$attempt['sent']  = time();
+		$attempt['state']  = self::STATE_SENT;
+		$attempt['sent']   = time();
+		$attempt['let_go'] = 0;
 		self::put( $order, $attempt );
 		$order->update_meta_data( YSOrderMeta::PENDING, (string) $attempt['sent'] );
 		return $attempt;

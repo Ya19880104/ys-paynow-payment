@@ -209,7 +209,7 @@
 }
 
 /* 我的帳號 → 付款方式 */
-.ys-paynow-default {
+.account-payment-methods-table .default-payment-method .woocommerce-PaymentMethod--method::after {
 	display: inline-block;
 	margin-inline-start: .5em;
 	padding: 0 .6em;

@@ -92,10 +92,10 @@ add_action(
 |--------------------------------------------------------------------------
 | 啟用與停用
 |--------------------------------------------------------------------------
-| 啟用時把舊版 PayNow Payment 的設定複製過來；停用時清掉補查排程。
+| 啟用時把舊版 PayNow Payment 的設定複製過來，並接回停用前的補查；停用時清掉補查排程。
 */
 register_activation_hook( __FILE__, array( settings\YSLegacyMigration::class, 'on_activation' ) );
-register_deactivation_hook( __FILE__, array( cron\YSRecheck::class, 'unschedule_all' ) );
+register_deactivation_hook( __FILE__, array( cron\YSRecheck::class, 'pause' ) );
 
 /**
  * WooCommerce 未啟用時的提示

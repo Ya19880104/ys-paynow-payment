@@ -26,7 +26,7 @@ final class YSSettingsTab {
 	const PAGE  = 'ys-paynow-payment';
 	const NONCE = 'ys_paynow_payment_settings';
 
-	/** 會儲存的欄位 ⇒ 種類；secret 不會印在頁面上，留白代表不改 */
+	/** 會儲存的欄位 ⇒ 種類；secret 不會印在頁面上，留白代表不改；public 要先確認貼的不是私鑰 */
 	const FIELDS = array(
 		'onsite_enabled'         => 'toggle',
 		'redirect_enabled'       => 'toggle',
@@ -34,9 +34,9 @@ final class YSSettingsTab {
 		'debug_log'              => 'toggle',
 		'accent_color'           => 'color',
 		'onsite_testmode'        => 'toggle',
-		'production_public_key'  => 'text',
+		'production_public_key'  => 'public',
 		'production_private_key' => 'secret',
-		'sandbox_public_key'     => 'text',
+		'sandbox_public_key'     => 'public',
 		'sandbox_private_key'    => 'secret',
 		'redirect_testmode'      => 'toggle',
 		'redirect_web_no'        => 'code',
@@ -112,8 +112,6 @@ final class YSSettingsTab {
 	 * @return string 要顯示哪一則訊息。
 	 */
 	private function save( array $post ): string {
-		$message = 'saved';
-
 		foreach ( self::FIELDS as $key => $type ) {
 			$value = isset( $post[ $key ] ) && is_string( $post[ $key ] ) ? trim( $post[ $key ] ) : '';
 			switch ( $type ) {
@@ -134,32 +132,60 @@ final class YSSettingsTab {
 					$value = strtoupper( sanitize_text_field( $value ) );
 					break;
 				default:
-					$value = sanitize_text_field( $value );
+					continue 2;
 			}
 			YSOptions::set( $key, $value );
 		}
 
-		// 公鑰會送到顧客的瀏覽器，私鑰絕對不能貼在公鑰的欄位。
-		foreach ( array( YSOptions::PRODUCTION, YSOptions::SANDBOX ) as $env ) {
-			if ( '' !== YSOptions::public_key( $env ) && YSOptions::public_key( $env ) === YSOptions::private_key( $env ) ) {
-				YSOptions::set( $env . '_public_key', '' );
-				$message = 'same_key';
-			}
-		}
-
+		// 只改店家在這一頁動過的開關；剛在 WooCommerce 付款頁改好的不蓋掉。
 		$chosen = isset( $post['ys_paynow_gateways'] ) && is_array( $post['ys_paynow_gateways'] ) ? $post['ys_paynow_gateways'] : array();
+		$before = isset( $post['ys_paynow_before'] ) && is_array( $post['ys_paynow_before'] ) ? $post['ys_paynow_before'] : array();
 		foreach ( $this->gateways() as $id => $gateway ) {
 			$enabled = isset( $chosen[ $id ] ) ? 'yes' : 'no';
-			if ( $enabled !== $gateway->get_option( 'enabled' ) ) {
+			if ( isset( $before[ $id ] ) && $enabled !== $before[ $id ] ) {
 				$gateway->update_option( 'enabled', $enabled );
 			}
 		}
 
+		$message = 'saved';
+		foreach ( array( YSOptions::PRODUCTION, YSOptions::SANDBOX ) as $env ) {
+			$value   = $post[ $env . '_public_key' ] ?? '';
+			$result  = $this->save_public_key( $env, is_string( $value ) ? sanitize_text_field( $value ) : '' );
+			$message = 'saved' === $message ? $result : $message;
+		}
+
 		if ( 'saved' === $message && YSOptions::onsite_enabled() && '' !== YSOptions::private_key() ) {
 			$answer  = ( new YSPaynowApi() )->list_refunds( 1, 1 );
-			$message = 401 === $answer['http'] ? 'bad_key' : $message;
+			$message = in_array( $answer['http'], array( 401, 403 ), true ) ? 'bad_key' : $message;
 		}
 		return $message;
+	}
+
+	/**
+	 * 儲存公鑰。公鑰會送到顧客的瀏覽器，所以先確認貼的不是私鑰：和存過的私鑰相同，或 PayNow 把它當私鑰收下，都不存。
+	 *
+	 * @param string $env   環境。
+	 * @param string $value 新的公鑰。
+	 * @return string 要顯示哪一則訊息。
+	 */
+	private function save_public_key( string $env, string $value ): string {
+		if ( '' !== $value && in_array( $value, array( YSOptions::private_key( YSOptions::PRODUCTION ), YSOptions::private_key( YSOptions::SANDBOX ) ), true ) ) {
+			if ( YSOptions::public_key( $env ) === $value ) {
+				YSOptions::set( $env . '_public_key', '' );
+			}
+			return 'same_key';
+		}
+		if ( '' !== $value && $value !== YSOptions::public_key( $env ) ) {
+			$answer = ( new YSPaynowApi( $env, $value ) )->list_refunds( 1, 1 );
+			if ( 'ok' === $answer['outcome'] ) {
+				return 'same_key';
+			}
+			if ( 'unknown' === $answer['outcome'] || 429 === $answer['http'] ) {
+				return 'not_checked';
+			}
+		}
+		YSOptions::set( $env . '_public_key', $value );
+		return 'saved';
 	}
 
 	/** 本外掛的付款方式；舊外掛還在運作時，跳轉的由它處理，不在這裡 */
@@ -227,7 +253,8 @@ final class YSSettingsTab {
 		$list = array(
 			'saved'    => array( 'success', __( '設定已儲存。', 'ys-paynow-payment' ) ),
 			'bad_key'  => array( 'error', __( '設定已儲存，但 PayNow 不接受這組私鑰，站內付還不能使用。請確認環境（測試或正式）對不對、公鑰和私鑰有沒有貼反。', 'ys-paynow-payment' ) ),
-			'same_key' => array( 'error', __( '公鑰和私鑰不能相同，公鑰沒有儲存。公鑰會送到顧客的瀏覽器，請不要把私鑰貼在公鑰欄位。', 'ys-paynow-payment' ) ),
+			'same_key' => array( 'error', __( '貼在公鑰欄位的是私鑰，所以公鑰沒有儲存（其他設定已儲存）。公鑰會送到顧客的瀏覽器，私鑰不能外流，請重新貼上公鑰。', 'ys-paynow-payment' ) ),
+			'not_checked' => array( 'error', __( '公鑰沒有儲存（其他設定已儲存）：目前連不到 PayNow，無法確認貼的不是私鑰。請過幾分鐘再儲存一次。', 'ys-paynow-payment' ) ),
 			'taken'    => array( 'success', __( '已由 YS PayNow Payment 接手，舊的 PayNow 金流已停用。PayNow 後台的網址不用改。', 'ys-paynow-payment' ) ),
 			'manual'   => array( 'warning', __( '設定已經帶入，但找不到舊外掛的檔案，請到「外掛」頁自己停用舊的 PayNow 金流外掛。', 'ys-paynow-payment' ) ),
 			'migrated' => array( 'success', __( '已重新帶入舊外掛的設定。', 'ys-paynow-payment' ) ),
@@ -250,7 +277,7 @@ final class YSSettingsTab {
 		$this->row(
 			'accent_color',
 			__( '付款表單主色', 'ys-paynow-payment' ),
-			sprintf( '<input type="text" id="accent_color" name="accent_color" value="%s" class="regular-text" placeholder="#2c3e50" pattern="#[0-9A-Fa-f]{6}" maxlength="7">', esc_attr( YSOptions::get( 'accent_color' ) ) ),
+			sprintf( '<input type="text" id="accent_color" name="accent_color" value="%s" class="regular-text" placeholder="#2c3e50" pattern="#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})" maxlength="7">', esc_attr( YSOptions::get( 'accent_color' ) ) ),
 			__( '站內付表單的重點顏色，例如 #2c3e50。空白時用 PayNow 的預設。', 'ys-paynow-payment' )
 		);
 		$this->toggle( 'debug_log', __( '詳細紀錄', 'ys-paynow-payment' ), __( '平常只記錄異常；打開後每一步都會記錄，方便查問題。不會記錄卡號、金鑰和顧客資料。', 'ys-paynow-payment' ), 'no' );
@@ -563,6 +590,7 @@ final class YSSettingsTab {
 		foreach ( $gateways as $id => $gateway ) {
 			$field = 'gateway-' . $id;
 			$html  = $this->switch_html( $field, 'ys_paynow_gateways[' . $id . ']', 'yes' === $gateway->enabled );
+			$html .= sprintf( '<input type="hidden" name="ys_paynow_before[%1$s]" value="%2$s">', esc_attr( $id ), 'yes' === $gateway->enabled ? 'yes' : 'no' );
 			$html .= ' <a href="' . esc_url( admin_url( 'admin.php?page=wc-settings&tab=checkout&section=' . $id ) ) . '">' . esc_html__( '名稱與細部設定', 'ys-paynow-payment' ) . '</a>';
 			if ( 'yes' === $gateway->enabled && $gateway->needs_setup() ) {
 				$html .= ' ' . $this->badge( __( '還有必填的資料沒填', 'ys-paynow-payment' ), 'wait' );

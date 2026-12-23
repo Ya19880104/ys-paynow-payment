@@ -110,17 +110,21 @@ final class YSOrderMetaBox {
 			return;
 		}
 
-		YSOrderLock::run(
-			(int) $order_id,
-			function ( $order ) use ( $bank, $is_empty ) {
-				if ( $is_empty ) {
-					$order->delete_meta_data( YSOrderMeta::REFUND_BANK );
-				} else {
-					$order->update_meta_data( YSOrderMeta::REFUND_BANK, $bank );
+		try {
+			YSOrderLock::run(
+				(int) $order_id,
+				function ( $order ) use ( $bank, $is_empty ) {
+					if ( $is_empty ) {
+						$order->delete_meta_data( YSOrderMeta::REFUND_BANK );
+					} else {
+						$order->update_meta_data( YSOrderMeta::REFUND_BANK, $bank );
+					}
+					$order->save();
 				}
-				$order->save();
-			}
-		);
+			);
+		} catch ( YSLockBusyException $e ) {
+			\WC_Admin_Meta_Boxes::add_error( __( 'PayNow 退款帳戶沒有儲存：這張訂單正在處理付款，請稍後再存一次。', 'ys-paynow-payment' ) );
+		}
 	}
 
 	/**

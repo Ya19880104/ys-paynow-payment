@@ -30,13 +30,18 @@ final class YSPaynowApi {
 	/** @var string */
 	private $env;
 
+	/** @var string */
+	private $key;
+
 	/**
 	 * 建構函式
 	 *
 	 * @param string $env 環境；空白為目前環境。
+	 * @param string $key 私鑰；空白為設定裡的。
 	 */
-	public function __construct( $env = '' ) {
+	public function __construct( $env = '', string $key = '' ) {
 		$this->env = isset( self::HOSTS[ $env ] ) ? $env : YSOptions::onsite_env();
+		$this->key = '' !== $key ? $key : YSOptions::private_key( $this->env );
 	}
 
 	/**
@@ -155,8 +160,7 @@ final class YSPaynowApi {
 	 * @param int        $timeout 秒。
 	 */
 	private function request( string $op, string $method, string $path, ?array $body = null, int $timeout = 20 ): array {
-		$key = YSOptions::private_key( $this->env );
-		if ( '' === $key ) {
+		if ( '' === $this->key ) {
 			return self::answer( 'rejected', 0, __( '尚未填寫 PayNow 私鑰。', 'ys-paynow-payment' ) );
 		}
 
@@ -166,7 +170,7 @@ final class YSPaynowApi {
 			'redirection' => 0,
 			'user-agent'  => 'YS-PayNow-Payment/' . YS_PAYNOW_PAYMENT_VERSION,
 			'headers'     => array(
-				'Authorization' => 'Bearer ' . $key,
+				'Authorization' => 'Bearer ' . $this->key,
 				'Accept'        => 'application/json',
 			),
 		);
