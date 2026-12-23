@@ -290,7 +290,7 @@ final class YSOrderMetaBox {
 		if ( YSRefunds::unresolved( $order ) ) {
 			$url = wp_nonce_url( admin_url( 'admin-post.php?action=' . YSRefunds::ANSWER . '&order_id=' . $order->get_id() ), YSRefunds::ANSWER . '_' . $order->get_id() );
 			echo '<p class="ys-paynow-alert">' . esc_html__( '有一筆退款不知道結果，這段期間不會再送出退款。請先按下面的「向 PayNow 查詢」；還是沒有結果，就到 PayNow 後台看有沒有這筆退款，再按：', 'ys-paynow-payment' ) . '</p>';
-			echo '<p><a class="button" href="' . esc_url( $url . '&refunded=1' ) . '">' . esc_html__( 'PayNow 已經退款', 'ys-paynow-payment' ) . '</a> <a class="button" href="' . esc_url( $url ) . '">' . esc_html__( 'PayNow 沒有退款', 'ys-paynow-payment' ) . '</a></p>';
+			echo '<p class="ys-paynow-answers"><a class="button" href="' . esc_url( $url . '&refunded=1' ) . '">' . esc_html__( 'PayNow 已經退款', 'ys-paynow-payment' ) . '</a> <a class="button" href="' . esc_url( $url ) . '">' . esc_html__( 'PayNow 沒有退款', 'ys-paynow-payment' ) . '</a></p>';
 		}
 	}
 

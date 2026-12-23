@@ -10,7 +10,7 @@
 **網站**：https://yangsheep.com.tw
 **命名空間**：`yangsheep\paynow\payment`
 
-需要 WordPress 5.8、WooCommerce 7.1、PHP 7.4 以上。支援 HPOS（高效能訂單儲存）、一般結帳與區塊結帳。
+需要 WordPress 5.8、WooCommerce 7.1、PHP 7.4 以上（PHP 7.4～8.5 測試過）。支援 HPOS（高效能訂單儲存）、一般結帳與區塊結帳。
 
 ---
 
@@ -28,7 +28,7 @@
 | LINE Pay | `ys_paynow_linepay` |
 | Apple Pay | `ys_paynow_applepay` |
 
-卡號由 PayNow 的表單直接收取，不經過網站主機。
+卡號由 PayNow 的表單直接收取，不經過網站主機。會員存過的卡片在 PayNow 的表單裡選，結帳頁不會另外列出。
 
 ### 2. 跳轉付款頁
 
@@ -60,6 +60,7 @@
 ### 5. 訂單與退款
 
 - 在訂單頁直接退款，兩條路線都支援，也能退舊外掛收的款。
+- 前一筆退款還沒有明確結果時，不會再送出新的退款；查到有退會自動補登。PayNow 查不出結果時，由店家看過 PayNow 後台，在訂單頁回答有沒有退。
 - 訂單頁的「PayNow 付款資料」有付款紀錄、卡片末四碼、繳費資訊、退款進度，以及「向 PayNow 查詢」。
 - 虛擬帳號、超商代碼、條碼的繳費資訊會顯示在感謝頁、我的帳號與訂單信。
 - 加強付款結果驗證；沒收到通知時會自動向 PayNow 查詢。
@@ -85,6 +86,15 @@
 | 舊外掛轉移 | 接手、重新帶入舊設定 |
 
 下列功能要先請 PayNow 開通：站內付金鑰、存卡、執行付款 API（訂閱扣款與 Apple Pay）、LINE Pay、Apple Pay。
+
+### 使用限制
+
+- 跳轉付款頁的訂單至少 NT$30。
+- 跳轉付款的退款依 PayNow 規定：付款當天不能退，請款完成前不能部分退款。被拒絕時，訂單頁會顯示 PayNow 給的原因。
+- 站內付的虛擬帳號、超商代碼要退到客人的銀行帳戶，退款前先在訂單頁填好。
+- 站內付只能在付款時記住卡片，不能單獨綁卡。首期 0 元的訂閱，只有已經存過卡片的會員可以使用。
+- Apple Pay 一個網域只能放一份驗證檔。網站上已經有其他金流的驗證檔時，只能選用其中一家。
+- 舊 Pro 外掛的「信用卡定期扣款」（`paynow-credit-recurring`）由 PayNow 自己扣款，不會接手。
 
 ---
 
@@ -112,7 +122,7 @@ ys-paynow-payment/
 │   ├── settings/                     # 設定頁、舊外掛轉移
 │   ├── subscription/                 # 訂閱扣款
 │   └── utils/                        # 設定、訂單紀錄、鎖、金額、日期
-├── tests/                            # 單元測試：php tests/test-*.php
+├── tests/                            # 單元測試：php tests/test-*.php；integration/ 只在測試站使用
 ├── vendor/                           # YS Plugin Hub Client
 └── ys-paynow-payment.php             # 主外掛檔案
 ```

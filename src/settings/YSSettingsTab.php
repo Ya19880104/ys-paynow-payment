@@ -409,7 +409,7 @@ final class YSSettingsTab {
 		}
 
 		$this->open( __( '說明', 'ys-paynow-payment' ) );
-		$this->note( __( '舊外掛的設定只讀不改。要退回時，停用 YS PayNow Payment、重新啟用舊外掛就會恢復。', 'ys-paynow-payment' ) );
+		$this->note( __( '舊外掛的設定只讀不改。要退回時，停用 YS PayNow Payment，再重新啟用舊外掛就會恢復；原本用好用版擴充的，重新打開它的「啟用立吉富金流」。', 'ys-paynow-payment' ) );
 		$this->note( __( '舊外掛收的款也可以在訂單頁直接退款，還沒繳費的舊訂單也會照常收到付款結果。', 'ys-paynow-payment' ) );
 		$this->close();
 	}
