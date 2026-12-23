@@ -30,6 +30,9 @@ final class YSAttempts {
 	/** 最多保留幾次 */
 	const KEEP = 40;
 
+	/** 沒付成的，送出後多久內還要看 PayNow 有沒有收到錢（要包含一小時那一次補查） */
+	const WATCH_SECONDS = 7200;
+
 	/**
 	 * 全部紀錄，舊的在前
 	 *
@@ -87,6 +90,22 @@ final class YSAttempts {
 			self::all( $order ),
 			function ( $attempt ) use ( $states ) {
 				return in_array( $attempt['state'], $states, true );
+			}
+		);
+	}
+
+	/**
+	 * 送出過、還不能完全確定沒有付款的
+	 *
+	 * 元件說沒有付成而改回「可以付款」的也算：PayNow 可能晚一點才出現那筆交易。
+	 *
+	 * @param \WC_Abstract_Order $order 訂單。
+	 */
+	public static function unsettled( $order ): array {
+		return array_filter(
+			self::in_state( $order, self::STATE_SENT, self::STATE_NEW ),
+			function ( $attempt ) {
+				return self::STATE_SENT === $attempt['state'] || (int) $attempt['sent'] > time() - self::WATCH_SECONDS;
 			}
 		);
 	}

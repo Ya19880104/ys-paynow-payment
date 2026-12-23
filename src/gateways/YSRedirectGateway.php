@@ -139,7 +139,7 @@ final class YSRedirectGateway extends \WC_Payment_Gateway {
 	public function process_payment( $order_id ) {
 		return array(
 			'result'   => 'success',
-			'redirect' => wc_get_order( $order_id )->get_checkout_payment_url( true ),
+			'redirect' => YSPayPage::url_for( wc_get_order( $order_id ), $this->id ),
 		);
 	}
 

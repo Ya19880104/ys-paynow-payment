@@ -203,7 +203,12 @@ final class YSSubscriptions {
 				self::later( $order_id );
 				return;
 			}
-			if ( 'stop' === $outcome ) {
+			$created = $order->get_date_created();
+			if ( 'offline' === $outcome && $created && $created->getTimestamp() > time() - DAY_IN_SECONDS ) {
+				self::later( $order_id, HOUR_IN_SECONDS );
+				return;
+			}
+			if ( 'stop' === $outcome || 'offline' === $outcome ) {
 				self::fail( $order_id, $message );
 				return;
 			}
@@ -225,12 +230,12 @@ final class YSSubscriptions {
 	 * @param \WC_Order   $order 續訂訂單。
 	 * @param YSCardToken $card  卡片。
 	 * @param int         $since 開始處理這一期的時間。
-	 * @return array{0:string,1:string} 結果、原因；stop＝不是卡片的問題，不用試下一張；busy＝別人先送出了付款。
+	 * @return array{0:string,1:string} 結果、原因；stop＝不是卡片的問題，不用試下一張；offline＝連不到 PayNow，還沒有扣款；busy＝別人先送出了付款。
 	 */
 	private static function charge( $order, YSCardToken $card, int $since ): array {
 		$opened = self::gateway()->create_payment( $order, $card->get_customer(), true );
 		if ( is_wp_error( $opened ) ) {
-			return array( 'stop', __( '無法建立 PayNow 付款。', 'ys-paynow-payment' ) );
+			return array( YSOnsiteGateway::OFFLINE === $opened->get_error_code() ? 'offline' : 'stop', __( '無法建立 PayNow 付款。', 'ys-paynow-payment' ) );
 		}
 
 		// 先記「已送出」再扣款。程式中途停掉也會補查，不會漏掉。
@@ -315,11 +320,12 @@ final class YSSubscriptions {
 	}
 
 	/**
-	 * 15 分鐘後再扣；已經排了就不重複
+	 * 晚一點再扣；已經排了就不重複
 	 *
 	 * @param int $order_id 訂單編號。
+	 * @param int $delay    幾秒後。
 	 */
-	private static function later( int $order_id ) {
+	private static function later( int $order_id, int $delay = YSRecheck::HOLD_SECONDS ) {
 		$next = array(
 			'hook'     => self::RETRY,
 			'args'     => array( $order_id ),
@@ -328,7 +334,7 @@ final class YSSubscriptions {
 			'per_page' => 1,
 		);
 		if ( ! as_get_scheduled_actions( $next, 'ids' ) ) {
-			as_schedule_single_action( time() + YSRecheck::HOLD_SECONDS, self::RETRY, array( $order_id ), YSRecheck::GROUP );
+			as_schedule_single_action( time() + $delay, self::RETRY, array( $order_id ), YSRecheck::GROUP );
 		}
 	}
 

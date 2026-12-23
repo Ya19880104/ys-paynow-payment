@@ -144,7 +144,12 @@ final class YSOrderMetaBox {
 			if ( ! YSAttempts::all( $order ) && ! YSPaymentApplier::is_paid( $order ) && YSRedirectGateway::knows( $order->get_payment_method() ) ) {
 				$order = YSAttempts::adopt( $order );
 			}
-			$open = YSAttempts::in_state( $order, YSAttempts::STATE_SENT, YSAttempts::STATE_WAITING, YSAttempts::STATE_FAILED, YSAttempts::STATE_UNPAID, YSAttempts::STATE_EXPIRED );
+			$open = array_filter(
+				YSAttempts::all( $order ),
+				function ( $attempt ) {
+					return $attempt['sent'] && YSAttempts::STATE_PAID !== $attempt['state'];
+				}
+			);
 			foreach ( array_reverse( array_slice( $open, -3, null, true ) ) as $attempt ) {
 				$outcome = YSRecheck::check( $order_id, $attempt, 'admin' );
 				if ( in_array( $outcome, array_merge( YSPaymentApplier::MONEY_IN, array( YSPaymentApplier::UNKNOWN ) ), true ) ) {
@@ -254,6 +259,9 @@ final class YSOrderMetaBox {
 		}
 		echo '</ul>';
 
+		if ( array_filter( $list, array( YSRefunds::class, 'needs_booking' ) ) ) {
+			echo '<p class="ys-paynow-alert">' . esc_html__( 'PayNow 收下了一筆退款，但 WooCommerce 還沒有登記。請按下面的「向 PayNow 查詢」補登，不要再退一次。', 'ys-paynow-payment' ) . '</p>';
+		}
 		if ( YSRefunds::unresolved( $order ) ) {
 			$url = wp_nonce_url( admin_url( 'admin-post.php?action=ys_paynow_refund_release&order_id=' . $order->get_id() ), 'ys_paynow_refund_release_' . $order->get_id() );
 			echo '<p class="ys-paynow-alert">' . esc_html__( '有一筆退款不知道結果，這段期間不會再送出退款。請到 PayNow 後台確認；確定沒有那筆退款，再按「解除」。', 'ys-paynow-payment' ) . '</p>';

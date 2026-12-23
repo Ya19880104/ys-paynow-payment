@@ -147,6 +147,13 @@ final class YSPaymentApplier {
 					self::save( $order, $attempt );
 				}
 				return self::is_paid( $order ) ? self::PAID : self::UNPAID;
+
+			case YSPaymentResult::PROCESSING:
+				// 元件說沒有付成而改回「可以付款」的，其實有送到。
+				if ( YSAttempts::STATE_NEW === $attempt['state'] && $attempt['sent'] ) {
+					$attempt['state'] = YSAttempts::STATE_SENT;
+					self::save( $order, $attempt );
+				}
 		}
 
 		return self::is_paid( $order ) ? self::PAID : $result->state;
@@ -548,7 +555,7 @@ final class YSPaymentApplier {
 	 */
 	private static function raise( $order, string $message ) {
 		$order->add_order_note( $message );
-		self::$alert = $message;
+		self::$alert = trim( self::$alert . "\n\n" . $message );
 	}
 
 	/**

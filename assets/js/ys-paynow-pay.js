@@ -250,34 +250,35 @@
 				return;
 			}
 
-			let failed = false;
+			// 元件怎麼結束：sure＝欄位沒填好或 PayNow 明確拒絕；maybe＝其他錯誤（例如斷線），可能已經送出，要等主機確認。
+			let ended = '';
 			let reason = '';
 			try {
 				// 需要銀行驗證或到 LINE Pay 時，元件會直接換頁，不會往下走；一直沒有回應就改問主機。
 				const reply = await Promise.race( [ window.PayNow.checkout(), sleep( SENDING ) ] );
 				const error = reply && reply.error;
 				if ( error ) {
-					failed = true;
+					ended = error.fields || /^4(?!0[89])\d\d$/.test( error.status ) ? 'sure' : 'maybe';
 					reason = error.fields ? text.fields : text.refused.replace( '%s', error.message || '' );
 				}
 			} catch ( e ) {
-				failed = true;
+				ended = 'maybe';
 				reason = text.broken;
 			}
 			if ( round === this.round ) {
-				this.settle( await this.result( failed ), reason );
+				this.settle( await this.result( ended ), reason );
 			}
 		}
 
 		/** 向主機問結果，還沒有就繼續等；已經重新開始時沒有結果 */
-		async result( failed ) {
+		async result( ended ) {
 			const round = this.round;
 			for ( let i = 0; ; i++ ) {
-				const answer = await this.ask( 'confirm', { ended: failed ? '1' : '' } );
+				const answer = await this.ask( 'confirm', { ended } );
 				if ( round !== this.round ) {
 					return null;
 				}
-				const open = answer.wait || answer.offline || ( answer.unpaid && ! failed );
+				const open = answer.wait || answer.offline || ( answer.unpaid && ! ended );
 				if ( ! open || i >= TIMES ) {
 					return open ? { wait: true } : answer;
 				}
@@ -380,7 +381,7 @@
 						} catch ( e ) {
 							// 超過 30 秒時系統已經自己關掉畫面，結果仍然以主機為準。
 						}
-						finish( open ? await this.result( false ) : answer );
+						finish( open ? await this.result( '' ) : answer );
 					};
 					session.begin();
 				} catch ( e ) {
@@ -419,9 +420,9 @@
 				window.PayNow.unmount();
 			}
 			dialog.remove();
-			// 結帳時剛建立帳號的顧客，頁面上的安全碼已經失效，要重新載入。
+			// 結帳時剛建立帳號的顧客，結帳頁的安全碼和購物車都已經失效，改到這張訂單的付款頁。
 			if ( ! cfg.member && result.ys_paynow_member ) {
-				window.location.reload();
+				window.location.assign( result.ys_paynow_choose );
 			}
 		} );
 

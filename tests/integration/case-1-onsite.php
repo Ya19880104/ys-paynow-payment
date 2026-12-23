@@ -23,7 +23,7 @@ same( '狀態是已送出', YSAttempts::STATE_SENT, $attempt['state'] );
 ok( '有未完成記號', fresh( $order )->get_meta( YSOrderMeta::PENDING ) );
 ok( '排了補查', as_next_scheduled_action( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ), YSRecheck::GROUP ) );
 YSPaynowMock::succeed( $attempt['intent'] );
-$answer = step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => '1' ) );
+$answer = step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) );
 ok( '到感謝頁', isset( $answer['redirect'] ) && false !== strpos( $answer['redirect'], 'order-received' ) );
 $saved = fresh( $order );
 same( '訂單處理中', 'processing', $saved->get_status() );
@@ -45,7 +45,7 @@ title( '刷卡失敗後再刷一次' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
 YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'amount' => 1250, 'meta' => '{"RespCode":"51"}' ) ) );
-$answer = step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => '1' ) );
+$answer = step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) );
 ok( '請顧客再試', ! empty( $answer['reload'] ) && '' !== $answer['message'] );
 same( '訂單仍待付款', 'pending', fresh( $order )->get_status() );
 same( '備註一則', 1, notes( $order, '代碼 51' ) );
@@ -83,15 +83,75 @@ same( '兩個分頁同一瞬間送出不同單號，只放行一個', array( arr
 title( '表單沒有送出（例如欄位沒填）' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
-same( '沒有付款', array( 'unpaid' => true ), step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => '1' ) ) );
+same( '沒有付款', array( 'unpaid' => true ), step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) ) );
 same( '退回未送出', YSAttempts::STATE_NEW, attempt( $order )['state'] );
 same( '可以馬上再付', true, step( 'prepare', $order )['ok'] ?? null );
+
+title( '元件出錯，不知道有沒有送出' );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+$maybe   = array( 'attempt' => $attempt['key'], 'ended' => 'maybe' );
+same( '剛送出：先請顧客等，不讓他馬上再付', array( true, YSAttempts::STATE_SENT ), array( step( 'confirm', $order, $maybe )['wait'] ?? null, attempt( $order )['state'] ) );
+age( $order, $attempt['key'], 61 );
+same( '一分鐘後還是沒有這筆交易：可以再按', array( array( 'unpaid' => true ), YSAttempts::STATE_NEW ), array( step( 'confirm', $order, $maybe ), attempt( $order )['state'] ) );
+$creates = YSPaynowMock::count( 'create' );
+same( '沿用同一筆', array( $attempt['key'], $creates ), array( step( 'prepare', $order )['attempt'] ?? null, YSPaynowMock::count( 'create' ) ) );
+YSPaynowMock::succeed( $attempt['intent'] );
+ok( 'PayNow 晚一點才出現那筆交易：再按付款時直接到感謝頁', isset( step( 'check', $order, array( 'attempt' => $attempt['key'] ) )['redirect'] ) );
+same( '入帳一次', array( 'processing', 1 ), array( fresh( $order )->get_status(), completed( $order ) ) );
+
+$ended = function ( $order ) {
+	$attempt = send_onsite( $order );
+	step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) );
+	return $attempt;
+};
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = $ended( $order );
+YSPaynowMock::succeed( $attempt['intent'] );
+YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
+same( '顧客離開了，排程也查得到', array( 'processing', 1 ), array( fresh( $order )->get_status(), completed( $order ) ) );
+
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = $ended( $order );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'processing', 'payment' => array( 'status' => 'Processing' ) ) );
+$answer = step( 'prepare', $order );
+same( '其實送到了、還在處理：請顧客等，可以說沒有完成', array( true, true, YSAttempts::STATE_SENT ), array( $answer['wait'] ?? null, $answer['again'] ?? null, attempt( $order )['state'] ) );
+same( '說沒有完成就能重新付款', true, step( 'prepare', $order, array( 'again' => '1' ) )['ok'] ?? null );
+
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = $ended( $order );
+age( $order, $attempt['key'], 3600 );
+$count = YSPaynowMock::count( 'query' );
+YSRecheck::run( $order->get_id(), $attempt['key'], 2 );
+same( '一小時那次照樣查', $count + 1, YSPaynowMock::count( 'query' ) );
+age( $order, $attempt['key'], 3600 );
+YSRecheck::run( $order->get_id(), $attempt['key'], 3 );
+same( '兩小時後不再查，也不寄信', array( $count + 1, 0 ), array( YSPaynowMock::count( 'query' ), mails_about( $order ) ) );
+
+title( '沿用還沒按過付款的那一筆' );
+$order  = make_order( 'ys_paynow_credit' );
+$first  = step( 'prepare', $order )['attempt'];
+$intent = attempt( $order )['intent'];
+YSPaynowMock::intent( $intent, array( 'payment' => array( 'status' => 'Draft', 'amount' => 1250 ) ) );
+same( 'PayNow 帶著狀態是 Draft 的付款內容，也沿用', $first, step( 'prepare', $order )['attempt'] ?? null );
+YSPaynowMock::intent( $intent, array( 'payment' => array( 'status' => 'Failed' ) ) );
+ok( '刷過卡的不沿用', $first !== ( step( 'prepare', $order )['attempt'] ?? $first ) );
+
+title( '區塊結帳的付款頁網址帶著顧客選的方式' );
+foreach ( array( 'ys_paynow_credit', 'paynow-credit' ) as $id ) {
+	$order   = make_order( $id );
+	$gateway = WC()->payment_gateways()->payment_gateways()[ $id ];
+	same( $id . '：一般結帳不帶', false, strpos( $gateway->process_payment( $order->get_id() )['redirect'], 'ys_paynow_method' ) );
+	$order->set_created_via( 'store-api' );
+	$order->save();
+	ok( $id . '：區塊結帳有帶', strpos( $gateway->process_payment( $order->get_id() )['redirect'], 'ys_paynow_method=' . $id ) );
+}
 
 title( 'PayNow 沒有回應' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
 YSPaynowMock::set( 'rules', array( 'query' => 'down' ) );
-ok( '請顧客等', ! empty( step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => '1' ) )['wait'] ) );
+ok( '請顧客等', ! empty( step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) )['wait'] ) );
 ok( '還不確定時不能再付', ! empty( step( 'prepare', $order )['wait'] ) );
 $answer = step( 'prepare', $order, array( 'again' => '1' ) );
 same( '說沒完成也不能，也不顯示重新付款（問不到答案）', array( true, false ), array( $answer['wait'] ?? null, $answer['again'] ?? null ) );
@@ -316,6 +376,14 @@ $again = step( 'prepare', $order );
 ok( '第二次用新的一筆', $again['attempt'] !== $ready['attempt'] );
 YSPaynowMock::set( 'charge', array( 'success' ) );
 ok( '第二次成功', isset( step( 'apple_pay', $order, array( 'attempt' => $again['attempt'], 'token' => base64_encode( $token ) ) )['redirect'] ) );
+
+title( 'Apple Pay 送出後斷線' );
+$order = make_order( 'ys_paynow_applepay' );
+$ready = step( 'prepare', $order );
+YSPaynowMock::set( 'rules', array( 'charge' => 'down' ) );
+ok( '先請顧客等', ! empty( step( 'apple_pay', $order, array( 'attempt' => $ready['attempt'], 'token' => base64_encode( $token ) ) )['wait'] ) );
+YSPaynowMock::set( 'rules', array() );
+same( '還是已送出，會繼續查', YSAttempts::STATE_SENT, attempt( $order )['state'] );
 
 title( '會員的訂單' );
 $owner = make_user();

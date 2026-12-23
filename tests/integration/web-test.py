@@ -228,7 +228,18 @@ def member(s):
     s.same('會帶出卡片的付款資料', True, s.ajax('prepare', o).get('ok'))
 
 
-TESTS = [onsite, back, redirect_ok, redirect_fail, atm, barcode, apple, two_tabs, choose_wait, member]
+def restore(s):
+    # 區塊結帳存草稿時，把付款方式蓋回前一個選擇
+    o = s.tool('order', method='ys_paynow_credit', via='store-api')
+    open_page = lambda more='': s.call(o['pay'] + more, headers=BROWSER)[2]
+    s.tool('method', id=o['id'], to='bacs')
+    s.same('不認得的方式不改', (False, 'bacs'), ('class="ys-paynow-pay"' in open_page('&ys_paynow_method=cod'), s.look(o)['method']))
+    s.same('改回顧客選的站內付', (True, 'ys_paynow_credit'), ('class="ys-paynow-pay"' in open_page('&ys_paynow_method=ys_paynow_credit'), s.look(o)['method']))
+    s.tool('method', id=o['id'], to='bacs')
+    s.same('改回顧客選的跳轉付款', (True, 'paynow-credit'), ('service/etopm.aspx' in open_page('&ys_paynow_method=paynow-credit'), s.look(o)['method']))
+
+
+TESTS = [onsite, back, redirect_ok, redirect_fail, atm, barcode, apple, two_tabs, choose_wait, member, restore]
 
 
 def run(test):

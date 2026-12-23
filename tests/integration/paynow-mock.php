@@ -44,6 +44,7 @@ final class YSPaynowMock {
 		add_filter( 'pre_http_request', array( __CLASS__, 'http' ), 1, 3 );
 		add_filter( 'pre_wp_mail', array( __CLASS__, 'mail' ), 1, 2 );
 		if ( $with_settings ) {
+			self::$override = self::$persist ? (array) self::get( 'override', array() ) : array();
 			foreach ( self::settings() as $name => $value ) {
 				add_filter(
 					'pre_option_' . $name,
@@ -51,11 +52,14 @@ final class YSPaynowMock {
 						return self::settings()[ $name ];
 					}
 				);
-				// 測試儲存設定時只記在記憶體，不寫進資料庫。
+				// 測試儲存設定時只記在測試狀態裡，不改真的設定。
 				add_filter(
 					'pre_update_option_' . $name,
 					function ( $value, $old ) use ( $name ) {
 						self::$override[ $name ] = $value;
+						if ( self::$persist ) {
+							self::set( 'override', self::$override );
+						}
 						return $old;
 					},
 					10,

@@ -111,20 +111,10 @@ final class YSRefunds {
 			return self::error( __( '虛擬帳號與超商付款要退到客人的銀行帳戶：請先在這一頁的「PayNow 付款資料」填好退款帳戶並儲存，再按退款。', 'ys-paynow-payment' ) );
 		}
 
-		$open = self::unresolved( $order );
-		if ( $open && (int) $open['amount'] !== $whole ) {
-			/* translators: %s: amount */
-			return self::error( sprintf( __( '前一次退款 NT$%s 還不知道有沒有成功，為避免重複退款，先不送出這一筆。請先按「PayNow 付款資料」裡的「向 PayNow 查詢」。', 'ys-paynow-payment' ), number_format( $open['amount'] ) ) );
-		}
+		$open = self::unfinished( $order );
 		if ( $open ) {
-			// 同樣金額再按一次：如果前一次其實退成功了，就用這一筆登記，不再送出。
-			$found = self::look_up( $order_id, $open );
-			if ( null === $found ) {
-				return self::error( __( '前一次退款不知道有沒有成功，為避免重複退款，先不送出。請到 PayNow 後台確認；如果 PayNow 沒有那筆退款，按「PayNow 付款資料」裡的「解除」再退一次。', 'ys-paynow-payment' ) );
-			}
-			if ( self::REFUSED !== $found ) {
-				return true;
-			}
+			/* translators: %s: amount */
+			return self::error( sprintf( __( '前一次退款 NT$%s 還沒有確定結果，為避免重複退款，先不送出這一筆。請按「PayNow 付款資料」裡的「向 PayNow 查詢」，查到有退款會自動補登。', 'ys-paynow-payment' ), number_format( $open['amount'] ) ) );
 		}
 
 		$id = strtolower( bin2hex( random_bytes( 5 ) ) );
@@ -134,7 +124,7 @@ final class YSRefunds {
 
 		$answer = self::send( $paid, $whole, '' !== trim( $reason ) ? trim( $reason ) : __( '店家退款', 'ys-paynow-payment' ), $bank );
 		try {
-			$state = self::update( $order_id, $id, self::state_of( $answer ), (string) ( $answer['result']['uuid'] ?? '' ) );
+			$state = self::update( $order_id, $id, self::state_of( $answer ), (string) ( $answer['result']['uuid'] ?? '' ), true );
 		} catch ( YSLockBusyException $e ) {
 			return self::error( __( '退款已經送出，但這張訂單正在處理別的動作，還沒有記錄結果。請過一分鐘後按「PayNow 付款資料」裡的「向 PayNow 查詢」。', 'ys-paynow-payment' ) );
 		}
@@ -157,7 +147,7 @@ final class YSRefunds {
 	}
 
 	/**
-	 * 先記下這一筆，才能送出；同一時間只能有一筆不知道結果的
+	 * 先記下這一筆，才能送出；同一時間只能有一筆還沒處理完的
 	 *
 	 * @param int    $order_id 訂單編號。
 	 * @param string $id       退款紀錄。
@@ -169,7 +159,7 @@ final class YSRefunds {
 			return YSOrderLock::run(
 				$order_id,
 				function ( $order ) use ( $id, $paid, $amount ) {
-					if ( self::unresolved( $order ) ) {
+					if ( self::unfinished( $order ) ) {
 						return false;
 					}
 					self::put(
@@ -183,6 +173,7 @@ final class YSRefunds {
 							'env'    => $paid['env'],
 							'amount' => $amount,
 							'state'  => self::SENT,
+							'booked' => false, // WooCommerce 有沒有登記
 							'time'   => time(),
 						)
 					);
@@ -259,18 +250,19 @@ final class YSRefunds {
 	}
 
 	/**
-	 * 立刻查這張訂單還沒有結果的退款（後台按鈕）
+	 * 立刻查這張訂單還沒有結果的退款，並補上沒登記到的（後台按鈕）
 	 *
 	 * @param int $order_id 訂單編號。
 	 */
 	public static function recheck( int $order_id ) {
 		foreach ( self::all( wc_get_order( $order_id ) ) as $record ) {
 			if ( self::SENT === $record['state'] ) {
-				if ( in_array( self::look_up( $order_id, $record ), array( self::DONE, self::PROCESSING ), true ) ) {
-					self::book( $order_id, (int) $record['amount'] );
-				}
+				self::look_up( $order_id, $record );
 			} elseif ( self::PROCESSING === $record['state'] ) {
 				self::is_finished( wc_get_order( $order_id ), $record );
+			}
+			if ( ! $record['booked'] ) {
+				self::book( $order_id, $record['id'] );
 			}
 		}
 	}
@@ -278,34 +270,62 @@ final class YSRefunds {
 	/**
 	 * 送出後斷線、後來查到其實退成功的：WooCommerce 沒有登記時，這裡補上
 	 *
-	 * 不補的話，店家看到訂單沒有退款，會再退一次。
+	 * 不補的話，店家看到訂單沒有退款，會再退一次。沒有補成功時維持「沒登記」，在那之前不會再送出退款。
 	 *
-	 * @param int $order_id 訂單編號。
-	 * @param int $amount   金額。
+	 * @param int    $order_id 訂單編號。
+	 * @param string $id       退款紀錄。
 	 */
-	private static function book( int $order_id, int $amount ) {
+	private static function book( int $order_id, string $id ) {
 		YSOrderLock::run(
 			$order_id,
-			function ( $order ) use ( $order_id, $amount ) {
+			function ( $order ) use ( $order_id, $id ) {
+				$record = self::all( $order )[ $id ] ?? null;
+				if ( ! $record || ! self::needs_booking( $record ) ) {
+					return;
+				}
 				/* translators: %s: amount */
 				$note = __( '向 PayNow 查詢後，確認退款 NT$%s 有送到，不用再退一次。', 'ys-paynow-payment' );
 				if ( self::is_short( $order ) ) {
 					$done = wc_create_refund(
 						array(
 							'order_id' => $order_id,
-							'amount'   => $amount,
+							'amount'   => $record['amount'],
 							'reason'   => __( '向 PayNow 查詢後補登', 'ys-paynow-payment' ),
 						)
 					);
-					$note = is_wp_error( $done )
+					/* translators: %s: amount */
+					$note = __( '向 PayNow 查詢後，確認退款 NT$%s 其實有送到，已經補登，不用再退一次。', 'ys-paynow-payment' );
+					if ( is_wp_error( $done ) ) {
 						/* translators: %s: amount */
-						? __( 'PayNow 其實已經收到退款 NT$%s，但 WooCommerce 沒有登記成功，請自己補登，不要再退一次。', 'ys-paynow-payment' )
-						/* translators: %s: amount */
-						: __( '向 PayNow 查詢後，確認退款 NT$%s 其實有送到，已經補登，不用再退一次。', 'ys-paynow-payment' );
+						$order->add_order_note( sprintf( __( 'PayNow 其實已經收到退款 NT$%s，但 WooCommerce 沒有登記成功。請用「手動退款」補登，再按一次「向 PayNow 查詢」；不要再從 PayNow 退一次。', 'ys-paynow-payment' ), number_format( $record['amount'] ) ) );
+						return;
+					}
 				}
-				wc_get_order( $order_id )->add_order_note( sprintf( $note, number_format( $amount ) ) );
+				$order            = YSOrderLock::fresh( $order_id );
+				$record['booked'] = true;
+				self::put( $order, $record );
+				$order->save();
+				$order->add_order_note( sprintf( $note, number_format( $record['amount'] ) ) );
 			}
 		);
+	}
+
+	/**
+	 * PayNow 已經收下，WooCommerce 還沒有登記
+	 *
+	 * @param array $record 退款紀錄。
+	 */
+	public static function needs_booking( array $record ): bool {
+		return self::is_accepted( $record ) && ! $record['booked'];
+	}
+
+	/**
+	 * PayNow 收下了（處理中或已退款）
+	 *
+	 * @param array $record 退款紀錄。
+	 */
+	private static function is_accepted( array $record ): bool {
+		return in_array( $record['state'], array( self::DONE, self::PROCESSING ), true );
 	}
 
 	/**
@@ -316,7 +336,7 @@ final class YSRefunds {
 	private static function is_short( $order ): bool {
 		$total = 0;
 		foreach ( self::all( $order ) as $record ) {
-			$total += in_array( $record['state'], array( self::DONE, self::PROCESSING ), true ) ? (int) $record['amount'] : 0;
+			$total += self::is_accepted( $record ) ? (int) $record['amount'] : 0;
 		}
 		return round( (float) $order->get_total_refunded() ) < $total;
 	}
@@ -340,8 +360,12 @@ final class YSRefunds {
 		}
 		if ( self::REFUSED === $state && 'ok' === $answer['outcome'] ) {
 			self::update( $order->get_id(), $record['id'], $state, '' );
-			/* translators: 1: amount, 2: reason */
-			$message = sprintf( __( 'PayNow 沒有退成功：NT$%1$s（%2$s）。WooCommerce 已經登記這筆退款，請刪除那筆退款紀錄後重新退款。', 'ys-paynow-payment' ), $amount, self::reason_of( $answer ) );
+			$message = $record['booked']
+				/* translators: 1: amount, 2: reason */
+				? __( 'PayNow 沒有退成功：NT$%1$s（%2$s）。WooCommerce 已經登記這筆退款，請刪除那筆退款紀錄後重新退款。', 'ys-paynow-payment' )
+				/* translators: 1: amount, 2: reason */
+				: __( 'PayNow 沒有退成功：NT$%1$s（%2$s）。請重新退款。', 'ys-paynow-payment' );
+			$message = sprintf( $message, $amount, self::reason_of( $answer ) );
 			$order->add_order_note( $message );
 			YSNotifier::shop( $order->get_id(), $message );
 			return true;
@@ -381,10 +405,17 @@ final class YSRefunds {
 
 		if ( YSAttempts::REDIRECT === $record['route'] ) {
 			// 這個查詢分不出是哪一筆，之前退過款的就不能用它判斷。
-			$before = array_intersect( wp_list_pluck( $others, 'state' ), array( self::DONE, self::PROCESSING ) );
+			$before = array_filter( $others, array( __CLASS__, 'is_accepted' ) );
 			$seen   = $before ? 'none' : YSRedirectApi::refund_state( $record['key'], $record['env'] );
 			$state  = 'none' === $seen ? null : ( 'done' === $seen ? self::DONE : self::PROCESSING );
 		} else {
+			// 以前被拒絕、又沒有拿到編號的同金額退款，和這一筆分不清楚，查到「沒退成」就不能算數。
+			$unnamed = array_filter(
+				$others,
+				function ( $other ) use ( $record ) {
+					return self::REFUSED === $other['state'] && '' === $other['uuid'] && (int) $other['amount'] === (int) $record['amount'];
+				}
+			);
 			// 官方沒有寫退款列表的格式，只認得出編號、付款編號、金額都對的那一筆。
 			$rows = ( new YSPaynowApi( $record['env'] ) )->list_refunds( 1, 100 )['result'];
 			$rows = isset( $rows['items'] ) && is_array( $rows['items'] ) ? $rows['items'] : $rows;
@@ -393,10 +424,13 @@ final class YSRefunds {
 					&& (string) ( $row['paymentIntentId'] ?? '' ) === $record['intent']
 					&& YSAmount::parse( $row['amount'] ?? null ) === (int) $record['amount']
 					&& ! in_array( $row['uuid'], wp_list_pluck( $others, 'uuid' ), true ) ) {
-					$state = self::state_of( array( 'outcome' => 'ok', 'result' => $row ) );
-					$state = self::SENT === $state ? null : $state;
-					$uuid  = $row['uuid'];
-					break;
+					// 同金額有好幾筆時，有收下的那一筆優先。
+					$seen = self::state_of( array( 'outcome' => 'ok', 'result' => $row ) );
+					$skip = self::SENT === $seen || ( self::REFUSED === $seen && $unnamed );
+					if ( ! $skip && ( null === $state || self::REFUSED === $state ) ) {
+						$state = $seen;
+						$uuid  = $row['uuid'];
+					}
 				}
 			}
 		}
@@ -449,6 +483,20 @@ final class YSRefunds {
 	public static function unresolved( $order ): ?array {
 		foreach ( self::all( $order ) as $record ) {
 			if ( self::SENT === $record['state'] ) {
+				return $record;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 還沒處理完的那一筆：不知道結果，或 PayNow 收下了但 WooCommerce 還沒有登記
+	 *
+	 * @param \WC_Order $order 訂單。
+	 */
+	private static function unfinished( $order ): ?array {
+		foreach ( self::all( $order ) as $record ) {
+			if ( self::SENT === $record['state'] || self::needs_booking( $record ) ) {
 				return $record;
 			}
 		}
@@ -512,28 +560,27 @@ final class YSRefunds {
 	 * @param string $id       退款紀錄。
 	 * @param string $state    狀態。
 	 * @param string $uuid     PayNow 退款編號。
+	 * @param bool   $booked   PayNow 收下時，WooCommerce 會接著登記。
 	 * @return string 最後的狀態。
 	 */
-	private static function update( int $order_id, string $id, string $state, string $uuid ): string {
+	private static function update( int $order_id, string $id, string $state, string $uuid, bool $booked = false ): string {
 		return YSOrderLock::run(
 			$order_id,
-			function ( $order ) use ( $id, $state, $uuid ) {
+			function ( $order ) use ( $id, $state, $uuid, $booked ) {
 				$record = self::all( $order )[ $id ] ?? null;
 				if ( ! $record ) {
 					return $state;
 				}
 				// 等回應的時候，別人已經按「向 PayNow 查詢」查到結果了。
-				if ( self::SENT === $state && self::SENT !== $record['state'] ) {
-					return $record['state'];
-				}
-				$record['state'] = $state;
+				$record['state'] = self::SENT === $state ? $record['state'] : $state;
 				$record['uuid']  = '' !== $uuid ? sanitize_text_field( $uuid ) : $record['uuid'];
-				self::put( $order, $record );
-				if ( in_array( $state, array( self::DONE, self::PROCESSING ), true ) ) {
+				if ( self::is_accepted( $record ) ) {
+					$record['booked'] = $record['booked'] || $booked;
 					$order->delete_meta_data( YSOrderMeta::REFUND_BANK );
 				}
+				self::put( $order, $record );
 				$order->save();
-				return $state;
+				return $record['state'];
 			}
 		);
 	}

@@ -181,6 +181,18 @@ $answer_query( $fields['OrderNo'], '02,8000001112240000007_2222_1,80000011122400
 YSRecheck::run( $order->get_id(), $fields['OrderNo'], 0 );
 same( '入帳並提醒', array( 'processing', 1 ), array( fresh( $order )->get_status(), notes( $order, '成功付款 2 次' ) ) );
 
+title( '兩件要提醒店家的事同時發生' );
+$order = make_order( 'paynow-credit' );
+$open( $order );
+legacy_receive( legacy_post( $order, array( 'TranStatus' => 'S', 'TotalPrice' => '100' ) ) );
+fresh( $order )->update_status( 'pending' );
+$fields = $open( fresh( $order ) );
+$answer_query( $fields['OrderNo'], '02,8000001112240000017_2222_1,8000001112240000018_2222_1' );
+$mails = mails_about( $order );
+YSRecheck::run( $order->get_id(), $fields['OrderNo'], 0 );
+$text = end( YSPaynowMock::$mails )['message'];
+same( '寄一封信，兩件都寫', array( $mails + 1, true, true ), array( mails_about( $order ), false !== strpos( $text, '成功付款 2 次' ), false !== strpos( $text, '收了兩筆錢' ) ) );
+
 title( '改用別的付款方式後，前一次才成功' );
 $order = make_order( 'paynow-credit' );
 $open( $order );

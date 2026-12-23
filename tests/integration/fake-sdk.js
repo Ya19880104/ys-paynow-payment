@@ -42,6 +42,8 @@
 			}
 			if (plan.leave) {
 				location.href = plan.leave;
+			}
+			if (plan.leave || plan.hang) {
 				return new Promise(() => {});
 			}
 			return plan.answer;

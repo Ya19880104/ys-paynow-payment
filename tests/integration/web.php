@@ -5,9 +5,12 @@
  * ?ys_pnp_tool=order   建立測試訂單，回傳編號、鑰匙、付款網址
  * ?ys_pnp_tool=intent  改一筆付款在 PayNow 的狀態
  * ?ys_pnp_tool=look    看訂單現在的內容
+ * ?ys_pnp_tool=age     讓最近一次付款看起來是好一陣子以前送出的
+ * ?ys_pnp_tool=method  直接換掉訂單的付款方式（模擬區塊結帳存草稿時蓋掉）
  * ?ys_pnp_tool=sdk     假的刷卡元件
  * ?ys_pnp_tool=user    建立測試會員
- * ?ys_pnp_tool=login   以測試帳號登入
+ * ?ys_pnp_tool=login   以測試帳號登入；再帶 ys_pnp_admin 這個 cookie，就能看後台畫面
+ * ?ys_pnp_tool=email   看一封訂單信的內容
  * ?ys_pnp_tool=clean   刪除測試訂單、測試會員與狀態
  *
  * @package yangsheep\paynow\payment
@@ -38,6 +41,53 @@ add_action(
 		}
 	}
 );
+
+// 看後台畫面用：測試帳號只在這個瀏覽器裡有管理員的權限，資料庫裡沒有多一個管理員。
+if ( isset( $_COOKIE['ys_pnp_admin'] ) ) {
+	add_filter(
+		'user_has_cap',
+		function ( $caps, $need, $args, $user ) {
+			return 0 === strpos( $user->user_login, 'pnptest' ) ? array_merge( $caps, get_role( 'administrator' )->capabilities ) : $caps;
+		},
+		10,
+		4
+	);
+}
+
+// 從結帳頁成立的訂單也標成測試訂單，最後才刪得乾淨。
+foreach ( array( 'woocommerce_checkout_create_order', 'woocommerce_store_api_checkout_update_order_meta' ) as $hook ) {
+	add_action(
+		$hook,
+		function ( $order ) {
+			$order->update_meta_data( '_ys_pnp_test', '1' );
+			if ( $order->get_id() ) {
+				$order->save();
+			}
+		}
+	);
+}
+add_filter(
+	'woocommerce_is_checkout',
+	function ( $is ) {
+		return $is || is_page( 'pnp-test-block-checkout' );
+	}
+);
+
+// 改訂閱商品的試用天數（0＝首期就要付款，7＝首期 0 元），只影響這個瀏覽器。
+if ( isset( $_COOKIE['ys_pnp_trial'] ) ) {
+	add_filter(
+		'woocommerce_subscriptions_product_trial_length',
+		function () {
+			return (int) $_COOKIE['ys_pnp_trial'];
+		}
+	);
+	add_filter(
+		'woocommerce_subscriptions_product_trial_period',
+		function () {
+			return 'day';
+		}
+	);
+}
 
 // 用假的刷卡元件；ys_pnp_sdk=real 時用真的。
 add_action(
@@ -97,6 +147,7 @@ add_action(
 			$order->update_meta_data( '_ys_pnp_test', '1' );
 			$order->calculate_totals( false );
 			$order->set_payment_method( WC()->payment_gateways()->payment_gateways()[ $in['method'] ] );
+			$order->set_created_via( (string) ( $in['via'] ?? '' ) );
 			$order->save();
 			wp_send_json(
 				array(
@@ -110,6 +161,21 @@ add_action(
 			);
 		}
 
+		if ( 'email' === $tool ) {
+			$mails = WC()->mailer()->get_emails();
+			$mail  = $mails[ (string) $in['type'] ];
+			$order = wc_get_order( absint( $in['id'] ) );
+			$mail->object = $order;
+			$mail->placeholders['{order_number}'] = $order->get_order_number();
+			if ( isset( $in['plain'] ) ) {
+				header( 'Content-Type: text/plain; charset=utf-8' );
+				echo $mail->get_content_plain();
+			} else {
+				echo $mail->style_inline( $mail->get_content_html() );
+			}
+			exit;
+		}
+
 		if ( 'intent' === $tool ) {
 			$change = json_decode( (string) $in['change'], true );
 			if ( 'success' === $change ) {
@@ -118,6 +184,22 @@ add_action(
 				YSPaynowMock::intent( $in['id'], (array) $change );
 			}
 			wp_send_json( YSPaynowMock::get( 'intents', array() )[ $in['id'] ] );
+		}
+
+		if ( 'age' === $tool ) {
+			$order            = YSOrderLock::fresh( absint( $in['id'] ) );
+			$attempt          = YSAttempts::latest( $order );
+			$attempt['sent'] -= absint( $in['seconds'] );
+			YSAttempts::put( $order, $attempt );
+			$order->save();
+			wp_send_json( $attempt );
+		}
+
+		if ( 'method' === $tool ) {
+			$order = wc_get_order( absint( $in['id'] ) );
+			$order->set_payment_method( (string) $in['to'] );
+			$order->save();
+			wp_send_json( array( 'method' => $order->get_payment_method() ) );
 		}
 
 		if ( 'set' === $tool ) {
@@ -140,6 +222,22 @@ add_action(
 					'attempts' => array_values( YSAttempts::all( $order ) ),
 					'refunds'  => array_values( YSRefunds::all( $order ) ),
 					'review'   => (string) $order->get_meta( YSOrderMeta::REVIEW ),
+					'user'     => $order->get_customer_id(),
+					'number'   => (string) $order->get_order_number(),
+					'saveCard' => (string) $order->get_meta( YSOrderMeta::SAVE_CARD ),
+					'subs'     => function_exists( 'wcs_get_subscriptions_for_order' ) ? array_values(
+						array_map(
+							function ( $subscription ) {
+								return array(
+									'id'     => $subscription->get_id(),
+									'status' => $subscription->get_status(),
+									'method' => $subscription->get_payment_method(),
+									'token'  => (string) $subscription->get_meta( YSOrderMeta::CARD_TOKEN ),
+								);
+							},
+							wcs_get_subscriptions_for_order( $order, array( 'order_type' => 'any' ) )
+						)
+					) : array(),
 					'notes'    => $notes,
 				)
 			);
@@ -148,6 +246,9 @@ add_action(
 		if ( 'clean' === $tool ) {
 			$count = 0;
 			foreach ( wc_get_orders( array( 'limit' => 200, 'meta_key' => '_ys_pnp_test', 'meta_compare' => 'EXISTS', 'type' => 'shop_order' ) ) as $order ) {
+				foreach ( function_exists( 'wcs_get_subscriptions_for_order' ) ? wcs_get_subscriptions_for_order( $order, array( 'order_type' => 'any' ) ) : array() as $subscription ) {
+					$subscription->delete( true );
+				}
 				$order->delete( true );
 				++$count;
 			}

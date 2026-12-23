@@ -230,8 +230,14 @@ final class YSOnsiteEndpoints {
 			return self::error( __( '找不到這次付款，請重新整理再試。', 'ys-paynow-payment' ) );
 		}
 
+		// sure＝欄位沒填好或 PayNow 明確拒絕；maybe＝元件出錯（例如斷線），不確定有沒有送出。
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- 訂單鑰匙已核對。
-		return self::answer_for( $order, $attempt, YSRecheck::check( $order->get_id(), $attempt, 'browser' ), ! empty( $_POST['ended'] ) );
+		$ended   = isset( $_POST['ended'] ) && is_string( $_POST['ended'] ) ? sanitize_key( $_POST['ended'] ) : '';
+		$outcome = YSRecheck::check( $order->get_id(), $attempt, 'browser' );
+		if ( YSPaymentApplier::UNPAID === $outcome && 'maybe' === $ended && time() - (int) $attempt['sent'] < YSRecheck::START_SECONDS ) {
+			return self::wait();
+		}
+		return self::answer_for( $order, $attempt, $outcome, '' !== $ended );
 	}
 
 	/**

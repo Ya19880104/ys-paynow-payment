@@ -32,6 +32,9 @@ final class YSRecheck {
 	/** 送出後多久內沒有答案，就先不讓顧客再付一次；自動扣款沒有顧客在場，等一天 */
 	const HOLD_SECONDS = 900;
 
+	/** 剛送出多久之內，PayNow 可能還沒有建立交易，查到「沒有付款」不能算數 */
+	const START_SECONDS = 60;
+
 	/** 停用外掛時，還沒做完的排程記在這個設定 */
 	const PAUSED = 'paused_actions';
 
@@ -130,7 +133,7 @@ final class YSRecheck {
 		// 更早的已經由排程處理，只看最近三次；PayNow 沒有回應時也不再問下一次，避免顧客等太久。
 		$state  = 'clear';
 		$silent = array();
-		foreach ( array_slice( YSAttempts::in_state( $order, YSAttempts::STATE_SENT ), -3, null, true ) as $attempt ) {
+		foreach ( array_slice( YSAttempts::unsettled( $order ), -3, null, true ) as $attempt ) {
 			if ( isset( $silent[ $attempt['route'] ] ) ) {
 				continue;
 			}
@@ -147,8 +150,8 @@ final class YSRecheck {
 				if ( YSPaymentApplier::WAITING === $outcome ) {
 					return 'done';
 				}
-				// 剛送出一分鐘內，PayNow 可能還沒有建立交易。
-				if ( ( YSPaymentApplier::UNKNOWN === $outcome && $is_new ) || ( YSPaymentApplier::UNPAID === $outcome && $age < 60 ) ) {
+				$is_starting = YSAttempts::STATE_SENT === $attempt['state'] && $age < self::START_SECONDS;
+				if ( ( YSPaymentApplier::UNKNOWN === $outcome && $is_new ) || ( YSPaymentApplier::UNPAID === $outcome && $is_starting ) ) {
 					return 'wait';
 				}
 				if ( YSPaymentApplier::PROCESSING === $outcome && $is_new && $attempt['auto'] ) {
@@ -251,9 +254,9 @@ final class YSRecheck {
 		switch ( $attempt['state'] ) {
 			case YSAttempts::STATE_PAID:
 				return (bool) $attempt['confirmed'];
-			case YSAttempts::STATE_FAILED:
-				// 顧客可能在 PayNow 頁面按上一頁再刷一次，一小時內繼續看。
-				return time() - (int) $attempt['sent'] >= HOUR_IN_SECONDS;
+			case YSAttempts::STATE_FAILED: // 顧客可能在 PayNow 頁面按上一頁再刷一次。
+			case YSAttempts::STATE_NEW:    // 送出過又改回「可以付款」的，PayNow 可能晚一點才出現。
+				return time() - (int) $attempt['sent'] >= YSAttempts::WATCH_SECONDS;
 			case YSAttempts::STATE_SENT:
 			case YSAttempts::STATE_WAITING:
 				return false;
@@ -293,6 +296,9 @@ final class YSRecheck {
 			if ( YSAttempts::STATE_WAITING === $attempt['state'] ) {
 				/* translators: %s: payment number */
 				$message = __( '繳費期限已經過了，還是問不到 PayNow 客人有沒有繳費（單號 %s）。請到 PayNow 核對，再決定要不要取消訂單。', 'ys-paynow-payment' );
+			} elseif ( $answer->is( YSPaymentResult::PROCESSING ) && $attempt['auto'] ) {
+				/* translators: %s: payment number */
+				$message = __( '自動扣款送出後 24 小時，PayNow 還是顯示「處理中」（單號 %s），目前不會再扣。請到 PayNow 核對：有扣到，把訂單改成「處理中」；沒有扣到，把訂單改成「失敗」，就能重新扣款或請客人付款。', 'ys-paynow-payment' );
 			} elseif ( $answer->is( YSPaymentResult::PROCESSING ) ) {
 				// 客人離開銀行驗證頁很常見，只寫在訂單，不寄信。
 				/* translators: %s: payment number */
@@ -300,7 +306,7 @@ final class YSRecheck {
 				$mail    = false;
 			} else {
 				/* translators: %s: payment number */
-				$message = __( '顧客送出付款後 24 小時，還是查不到結果（單號 %s）。請到 PayNow 核對有沒有扣款。', 'ys-paynow-payment' );
+				$message = __( '付款送出後 24 小時，還是查不到結果（單號 %s）。請到 PayNow 核對有沒有扣款。', 'ys-paynow-payment' );
 			}
 		}
 
