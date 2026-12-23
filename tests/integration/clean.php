@@ -43,8 +43,8 @@ $odd  = array_filter( $rows, function ( $r ) { return '' !== (string) $r->billin
 $say( '訂單與訂閱', array_count_values( wp_list_pluck( $rows, 'type' ) ) );
 $say( '其中建立時間比測試早的（應該是 0，除了刻意設早的續訂單）', count( $old ) );
 $say( '其中信箱不是測試信箱的（應該是 0）', array_map( function ( $r ) { return $r->id; }, array_values( $odd ) ) );
-$posts = $wpdb->get_col( "SELECT DISTINCT post_id FROM {$p}postmeta WHERE meta_key='_billing_email' AND meta_value $mail" );
-$say( '舊儲存方式的測試訂單', count( $posts ) );
+$posts = $wpdb->get_col( "SELECT DISTINCT p.ID FROM {$p}posts p JOIN {$p}postmeta m ON m.post_id=p.ID AND m.meta_key='_billing_email' AND m.meta_value $mail WHERE p.post_type IN ('shop_order','shop_subscription')" );
+$say( '舊儲存方式的測試訂單（要先用 old 刪掉）', count( $posts ) );
 
 // 會員
 $users = $wpdb->get_results( "SELECT ID, user_login, user_email, user_registered FROM {$p}users WHERE ( user_login LIKE 'pnptest%' OR user_email $mail ) AND user_registered >= '$since'" );
@@ -108,13 +108,17 @@ foreach ( $actions as $id ) {
 
 $wpdb->query( "DELETE FROM {$p}wc_customer_lookup WHERE email $mail" );
 
-// 核對
+// WooCommerce 的 set_address() 會另外寫一份舊式欄位，刪訂單時不會一起刪掉。
 $list = $ids ? implode( ',', $ids ) : '0';
+$wpdb->query( "DELETE m FROM {$p}postmeta m LEFT JOIN {$p}posts p ON p.ID=m.post_id WHERE m.post_id IN ($list) AND p.ID IS NULL" );
+
+// 核對
 $say( '剩下的訂單', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wc_orders WHERE id IN ($list) OR parent_order_id IN ($list) OR billing_email $mail" ) );
 $say( '剩下的訂單欄位', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wc_orders_meta WHERE order_id IN ($list)" ) );
 $say( '剩下的訂單品項', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}woocommerce_order_items WHERE order_id IN ($list)" ) );
 $say( '剩下的訂單備註', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}comments WHERE comment_post_ID IN ($list)" ) );
 $say( '剩下的佔位文章', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}posts WHERE ID IN ($list)" ) );
+$say( '剩下的舊式欄位', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}postmeta WHERE post_id IN ($list)" ) );
 $say( '剩下的報表列', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wc_order_stats WHERE order_id IN ($list)" ) );
 $say( '剩下的顧客報表列', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wc_customer_lookup WHERE email $mail" ) );
 $tables = $wpdb->get_results( $wpdb->prepare( "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema=%s AND ( column_name LIKE '%%mail%%' OR column_name='meta_value' ) AND data_type IN ('varchar','char','text','longtext','mediumtext','tinytext')", DB_NAME ) );

@@ -27,7 +27,7 @@ $subscribe = function ( $user, $total = 300 ) use ( $gateway ) {
 	$fee->set_total( '300' );
 	$fee->set_tax_status( 'none' );
 	$subscription->add_item( $fee );
-	$subscription->set_address( $order->get_address( 'billing' ), 'billing' );
+	$subscription->set_billing_address( $order->get_address( 'billing' ) ); // 不用 set_address()：它會另外寫一份舊式欄位
 	$subscription->calculate_totals( false );
 	$subscription->set_payment_method( $gateway );
 	$subscription->update_dates( array( 'next_payment' => gmdate( 'Y-m-d H:i:s', time() + MONTH_IN_SECONDS ) ) );
