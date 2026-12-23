@@ -37,6 +37,9 @@ defined( 'ABSPATH' ) || exit;
 			require_once $root . '/paynow-mock.php';
 			$mode                  = isset( $_COOKIE['ys_pnp_mode'] ) ? (string) $_COOKIE['ys_pnp_mode'] : 'full';
 			YSPaynowMock::$persist = $web || 'web' === getenv( 'YS_PNP_TEST' );
+			if ( $web && isset( $_COOKIE['ys_pnp_state'] ) && preg_match( '/^[a-z0-9]{1,16}$/D', (string) $_COOKIE['ys_pnp_state'] ) ) {
+				YSPaynowMock::$store = YSPaynowMock::STORE . '_' . $_COOKIE['ys_pnp_state'];
+			}
 			YSPaynowMock::start( 'full' === $mode );
 			if ( $web ) {
 				require_once $root . '/web.php';

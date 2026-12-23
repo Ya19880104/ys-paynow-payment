@@ -33,6 +33,9 @@ final class YSPaynowMock {
 	/** @var bool 狀態是否存進資料庫（網頁測試要跨請求） */
 	public static $persist = false;
 
+	/** @var string 狀態存在哪個設定；同時跑的測試各用各的 */
+	public static $store = self::STORE;
+
 	/** @var array|null */
 	private static $state = null;
 
@@ -108,14 +111,14 @@ final class YSPaynowMock {
 		self::load();
 		self::$state[ $name ] = $value;
 		if ( self::$persist ) {
-			update_option( self::STORE, self::$state, false );
+			update_option( self::$store, self::$state, false );
 		}
 	}
 
 	private static function load() {
 		if ( self::$persist ) {
-			wp_cache_delete( self::STORE, 'options' );
-			self::$state = (array) get_option( self::STORE, array() );
+			wp_cache_delete( self::$store, 'options' );
+			self::$state = (array) get_option( self::$store, array() );
 		} elseif ( null === self::$state ) {
 			self::$state = array();
 		}

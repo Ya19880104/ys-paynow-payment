@@ -6,8 +6,9 @@
  * ?ys_pnp_tool=intent  改一筆付款在 PayNow 的狀態
  * ?ys_pnp_tool=look    看訂單現在的內容
  * ?ys_pnp_tool=sdk     假的刷卡元件
+ * ?ys_pnp_tool=user    建立測試會員
  * ?ys_pnp_tool=login   以測試帳號登入
- * ?ys_pnp_tool=clean   刪除測試訂單與狀態
+ * ?ys_pnp_tool=clean   刪除測試訂單、測試會員與狀態
  *
  * @package yangsheep\paynow\payment
  */
@@ -63,6 +64,13 @@ add_action(
 			header( 'Content-Type: text/javascript; charset=utf-8' );
 			readfile( __DIR__ . '/fake-sdk.js' );
 			exit;
+		}
+
+		if ( 'user' === $tool ) {
+			$name = 'pnptest' . wp_rand( 100000, 999999 );
+			$user = wp_insert_user( array( 'user_login' => $name, 'user_pass' => wp_generate_password( 24 ), 'user_email' => $name . '@example.com', 'role' => 'customer' ) );
+			update_user_meta( $user, '_ys_pnp_test', '1' );
+			wp_send_json( array( 'id' => $user, 'login' => $name ) );
 		}
 
 		if ( 'login' === $tool ) {
@@ -143,8 +151,19 @@ add_action(
 				$order->delete( true );
 				++$count;
 			}
-			delete_option( YSPaynowMock::STORE );
-			wp_send_json( array( 'deleted' => $count ) );
+			require_once ABSPATH . 'wp-admin/includes/user.php';
+			$users = get_users( array( 'meta_key' => '_ys_pnp_test', 'search' => 'pnptest*', 'search_columns' => array( 'user_login' ), 'fields' => 'ID' ) );
+			foreach ( $users as $user ) {
+				foreach ( WC_Payment_Tokens::get_customer_tokens( $user ) as $token ) {
+					$token->delete();
+				}
+				wp_delete_user( $user );
+			}
+			global $wpdb;
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( YSPaynowMock::STORE ) . '%' ) ) as $name ) {
+				delete_option( $name );
+			}
+			wp_send_json( array( 'orders' => $count, 'users' => count( $users ) ) );
 		}
 		wp_send_json( array( 'error' => 'unknown tool' ), 400 );
 	},
