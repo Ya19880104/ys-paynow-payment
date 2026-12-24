@@ -334,6 +334,7 @@ final class YSOrderMetaBox {
 		echo '<p class="description">' . esc_html__( '這種付款要退到銀行帳戶。填好後先按「更新」儲存訂單，再按退款；PayNow 收下退款後，帳號會自動清除。', 'ys-paynow-payment' ) . '</p>';
 		$why = self::bank_texts()[ self::told() ] ?? '';
 		if ( '' !== $why ) {
+			$why .= $bank ? __( '目前還是原來填的帳戶。', 'ys-paynow-payment' ) : '';
 			echo '<p class="ys-paynow-alert">' . esc_html( $why ) . '</p>';
 		}
 		foreach ( $fields as $name => $field ) {

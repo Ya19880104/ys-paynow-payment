@@ -454,8 +454,10 @@ YSPaynowMock::succeed( $attempt['intent'], array(), array( 'lastFourDigitsOfCard
 step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
 same( '填錯：WooCommerce 的提示和 PayNow 區塊都說明原因', array( true, true, true ), save_bank( $order, array( 'bank' => '7', 'branch' => '0015', 'account' => '123456789012' ), '銀行代碼要 3 碼' ) );
 same( '沒有存', '', fresh( $order )->get_meta( YSOrderMeta::REFUND_BANK ) );
+same( '原本沒有帳戶：不說還是原來的', array( false, false, false ), save_bank( $order, array( 'bank' => '7', 'branch' => '0015', 'account' => '123456789012' ), '原來填的帳戶' ) );
 same( '填對：不再說沒有儲存', array( false, false, false ), save_bank( $order, array( 'bank' => '007', 'branch' => '0015', 'account' => '1234-5678-9012' ), '沒有儲存' ) );
 same( '存好了', array( 'bank' => '007', 'branch' => '0015', 'account' => '123456789012' ), fresh( $order )->get_meta( YSOrderMeta::REFUND_BANK ) );
+same( '改填時填錯：說明目前還是原來的帳戶', array( false, true, true ), save_bank( $order, array( 'bank' => '007', 'branch' => '0015', 'account' => '1234' ), '目前還是原來填的帳戶' ) );
 
 title( '跳轉付款退款' );
 $paid_redirect = function ( $total = 1250 ) use ( $gateways ) {

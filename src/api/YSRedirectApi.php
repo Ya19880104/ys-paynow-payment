@@ -209,7 +209,7 @@ final class YSRedirectApi {
 			'outcome' => $outcome,
 			'http'    => 0,
 			'message' => $message,
-			'result'  => 'ok' === $outcome ? array( 'status' => 'processing', 'rejectReason' => $message ) : array(),
+			'result'  => 'ok' === $outcome ? array( 'status' => 'processing' ) : array(),
 		);
 	}
 

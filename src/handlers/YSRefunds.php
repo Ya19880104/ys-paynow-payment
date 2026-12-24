@@ -149,7 +149,7 @@ final class YSRefunds {
 			/* translators: %s: reason */
 			return self::error( sprintf( __( 'PayNow 沒有退款：%s', 'ys-paynow-payment' ), self::reason_of( $answer ) ) );
 		}
-		$code = YSRefundCodes::find( self::words_of( $answer ) );
+		$code = self::code_of( $answer );
 		if ( self::SENT === $state ) {
 			$what = YSRefundCodes::BROKEN === $code
 				? __( 'PayNow 的系統出錯（R000），不知道有沒有退', 'ys-paynow-payment' )
@@ -499,7 +499,7 @@ final class YSRefunds {
 			return true;
 		}
 		// 收下時的代碼說錢會退，後來只說拒絕、沒有原因：還是當成處理中，不能請店家再退一次。
-		$is_unclear = YSRefundCodes::is_refunding( $record['code'] ?? '' ) && '' === self::words_of( $answer );
+		$is_unclear = YSRefundCodes::is_refunding( $record['code'] ?? '' ) && '' === self::words_of( $answer ) . self::code_of( $answer );
 		if ( self::REFUSED === $state && 'ok' === $answer['outcome'] && ! $is_unclear ) {
 			if ( ! self::update( $order->get_id(), $record['id'], $state, array(), false, self::PROCESSING ) ) {
 				return true;
@@ -722,7 +722,7 @@ final class YSRefunds {
 			case 'failed':
 			case 'rejected':
 			case 'validation_error':
-				$code = YSRefundCodes::find( self::words_of( $answer ) );
+				$code = self::code_of( $answer );
 				if ( YSRefundCodes::BROKEN === $code ) {
 					return self::SENT;
 				}
@@ -738,11 +738,12 @@ final class YSRefunds {
 	 */
 	private static function reason_of( array $answer ): string {
 		$words = self::words_of( $answer );
-		$code  = YSRefundCodes::find( $words );
+		$code  = self::code_of( $answer );
 		$plain = YSRefundCodes::explain( $code );
 		if ( '' !== $plain ) {
 			return $code . '，' . $plain;
 		}
+		$words = '' !== $words ? $words : $code;
 		return '' !== $words ? $words : __( 'PayNow 沒有說明原因', 'ys-paynow-payment' );
 	}
 
@@ -759,6 +760,16 @@ final class YSRefunds {
 	}
 
 	/**
+	 * 回應裡的退款代碼；官方文件寫在原因裡，萬一寫在外層的 message 也要認得，否則會以為沒有退
+	 *
+	 * @param array $answer API 回應。
+	 */
+	private static function code_of( array $answer ): string {
+		$code = YSRefundCodes::find( self::words_of( $answer ) );
+		return '' !== $code ? $code : YSRefundCodes::find( (string) ( $answer['message'] ?? '' ) );
+	}
+
+	/**
 	 * 回應裡要記住的：PayNow 退款編號、代碼；沒有的不列
 	 *
 	 * @param array $answer API 回應。
@@ -767,7 +778,7 @@ final class YSRefunds {
 		return array_filter(
 			array(
 				'uuid' => sanitize_text_field( (string) ( $answer['result']['uuid'] ?? '' ) ),
-				'code' => YSRefundCodes::find( self::words_of( $answer ) ),
+				'code' => self::code_of( $answer ),
 			)
 		);
 	}

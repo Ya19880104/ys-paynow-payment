@@ -68,6 +68,20 @@ same( '整筆取消：錢會退', Refunds::PROCESSING, $coded( 'R017' ) );
 same( '要多等幾天：錢會退', Refunds::PROCESSING, $coded( 'R037' ) );
 same( 'PayNow 系統出錯：不知道', Refunds::SENT, $coded( 'R000' ) );
 same( '其他代碼：沒有退', Refunds::REFUSED, $coded( 'R018' ) );
+// 官方文件把代碼寫在 rejectReason；萬一只寫在外層的 message 也要認得，否則店家會再退一次。
+$outer = function ( $message, $reason = null ) {
+	return Refunds::state_of(
+		array(
+			'outcome' => 'ok',
+			'http'    => 200,
+			'message' => $message,
+			'result'  => array( 'status' => 'rejected', 'rejectReason' => $reason ),
+		)
+	);
+};
+same( '代碼只在外層：錢會退', Refunds::PROCESSING, $outer( '退款失敗：R037' ) );
+same( '代碼只在外層：不知道', Refunds::SENT, $outer( '退款失敗：R000', '系統忙碌' ) );
+same( '外層是「成功」，說的是這次請求', Refunds::REFUSED, $outer( '成功' ) );
 
 // 退款回應（跳轉付款）。
 $read = function ( $text ) {
