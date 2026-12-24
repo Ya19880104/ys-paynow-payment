@@ -124,7 +124,7 @@ final class YSRefunds {
 		}
 
 		if ( self::is_refunded_elsewhere( $order, $paid, $whole ) ) {
-			return self::error( __( 'PayNow 那邊已經有這筆付款的退款或退款申請，但這張訂單沒有登記，所以這次沒有送出，避免退兩次。請到 PayNow 後台核對，：已經退的，用「手動退款」登記到這張訂單，之後就可以再退剩下的；還沒退的，請直接在 PayNow 後台退。', 'ys-paynow-payment' ) );
+			return self::error( __( 'PayNow 那邊已經有這筆付款的退款或退款申請，但這張訂單沒有登記，所以這次沒有送出，避免退兩次。請到 PayNow 後台核對：已經退的，用「手動退款」登記到這張訂單，之後就可以再退剩下的；還沒退的，請直接在 PayNow 後台退。', 'ys-paynow-payment' ) );
 		}
 
 		$id = strtolower( bin2hex( random_bytes( 5 ) ) );
