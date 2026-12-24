@@ -1,6 +1,7 @@
 <?php
 // 資料庫寫入失敗（例如忙碌時互相等待而被拒絕）：WooCommerce 不會回報，外掛要自己確認有存到，沒有就不送出
 
+use yangsheep\paynow\payment\api\YSPaymentResult;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\handlers\YSPaymentApplier as Applier;
 use yangsheep\paynow\payment\handlers\YSRefunds;
@@ -37,20 +38,65 @@ $check = broken_db(
 same( '請客人重新整理，不送出', array( true, null, YSAttempts::STATE_NEW ), array( $check['reload'] ?? null, $check['ok'] ?? null, attempt( $order, $ready['attempt'] )['state'] ) );
 same( '再按一次就可以', array( 'ok' => true ), step( 'check', $order, array( 'attempt' => $ready['attempt'] ) ) );
 
-title( '入帳時訂單沒有存到' );
+/** 客人付款，但入帳時符合的寫入失敗；之後補查 */
+$pay_broken = function ( $title, $method, $pattern ) {
+	title( $title );
+	$order   = make_order( $method );
+	$attempt = send_onsite( $order );
+	$is_atm  = 'ys_paynow_atm' === $method;
+	if ( $is_atm ) {
+		YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Pending', 'amount' => 1250, 'meta' => array( 'atmInfo' => array( 'bankCode' => '007', 'virtualAccountNo' => '96123456789012', 'expiredAt' => gmdate( 'Y-m-d\TH:i:s\Z', time() + 3 * DAY_IN_SECONDS ) ) ) ) ) );
+		step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
+	}
+	$before = fresh( $order )->get_status();
+	same( '付款前', $is_atm ? 'on-hold' : 'pending', $before );
+	YSPaynowMock::succeed( $attempt['intent'], array(), $is_atm ? array( 'lastFourDigitsOfCard' => '' ) : array() );
+	$result = broken_db(
+		$pattern,
+		function () use ( $order, $attempt ) {
+			return YSRecheck::check( $order->get_id(), attempt( $order, $attempt['key'] ), 'webhook' );
+		}
+	);
+	same( '不會說已經付款', array( Applier::UNKNOWN, $before, YSAttempts::STATE_SENT, true ), array( $result, fresh( $order )->get_status(), attempt( $order, $attempt['key'] )['state'], '' !== (string) fresh( $order )->get_meta( YSOrderMeta::PENDING ) ) );
+	same( '排了補查', 1, on_plan( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ) ) );
+	YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
+	$attempt = attempt( $order, $attempt['key'] );
+	same( '下一次查詢就入帳，不當成重複付款', array( 'processing', YSAttempts::STATE_PAID, '', true, $attempt['txn'] ), array( fresh( $order )->get_status(), $attempt['state'], $attempt['flag'], (bool) fresh( $order )->get_date_paid(), fresh( $order )->get_transaction_id() ) );
+};
+// 新版儲存：狀態在 wc_orders，付款日期在另一個資料表；舊版儲存：狀態在 posts，其他在 postmeta。
+$status_row = '/INTO \w+wc_orders\b|_posts`? SET .*wc-processing/s';
+$pay_broken( '入帳時訂單完全沒有存到', 'ys_paynow_credit', '/INTO \w+wc_order|_posts`? SET .*wc-processing|_date_paid|_paid_date|_transaction_id/s' );
+$pay_broken( '入帳時只有狀態沒有存到', 'ys_paynow_credit', $status_row );
+$pay_broken( '虛擬帳號入帳時只有狀態沒有存到', 'ys_paynow_atm', $status_row );
+
+title( '店家用自訂狀態，別的外掛又改了交易編號' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
 YSPaynowMock::succeed( $attempt['intent'] );
-$status = YSOrderLock::fresh( $order->get_id() )->get_status();
-$answer = broken_db(
-	'/wc_orders`? |_posts`? SET .*wc-processing|_date_paid|_paid_date/s',
-	function () use ( $order, $attempt ) {
-		return step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
-	}
-);
-same( '不會說已經付款', array( null, 'pending', YSAttempts::STATE_SENT ), array( $answer['go'] ?? null, fresh( $order )->get_status(), attempt( $order, $attempt['key'] )['state'] ) );
-YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
-same( '下一次查詢就入帳', array( 'processing', YSAttempts::STATE_PAID ), array( fresh( $order )->get_status(), attempt( $order, $attempt['key'] )['state'] ) );
+$custom = function ( $list ) {
+	$list['wc-pnp-packing'] = '測試：備貨中';
+	return $list;
+};
+$packing = function () {
+	return 'pnp-packing';
+};
+$rename = function ( $id ) {
+	$other = wc_get_order( $id );
+	$other->set_transaction_id( 'ERP-1' );
+	$other->save();
+};
+register_post_status( 'wc-pnp-packing' );
+add_filter( 'wc_order_statuses', $custom );
+add_filter( 'woocommerce_payment_complete_order_status', $packing, 9 );
+add_action( 'woocommerce_payment_complete', $rename );
+$results = array();
+foreach ( array( 1, 2, 3 ) as $time ) {
+	$results[] = YSRecheck::check( $order->get_id(), attempt( $order, $attempt['key'] ), 'webhook' );
+}
+same( '只入帳一次', array( array( Applier::PAID, Applier::PAID, Applier::PAID ), 1, 'pnp-packing', true ), array( $results, completed( $order ), fresh( $order )->get_status(), (bool) fresh( $order )->get_date_paid() ) );
+remove_action( 'woocommerce_payment_complete', $rename );
+remove_filter( 'woocommerce_payment_complete_order_status', $packing, 9 );
+remove_filter( 'wc_order_statuses', $custom );
 
 title( '入帳了，但這次付款沒有記到' );
 $order   = make_order( 'ys_paynow_credit' );
@@ -63,9 +109,11 @@ broken_db(
 	}
 );
 same( '訂單已入帳', array( 'processing', YSAttempts::STATE_SENT ), array( fresh( $order )->get_status(), attempt( $order, $attempt['key'] )['state'] ) );
-YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
+$twice = YSPaymentResult::make( YSPaymentResult::PAID, array( 'txn' => fresh( $order )->get_transaction_id(), 'amount' => 1250, 'confirmed' => true, 'count' => 2 ) );
+same( '補記', Applier::PAID, Applier::apply( $order->get_id(), $attempt['key'], $twice, 'recheck' ) );
 $attempt = attempt( $order, $attempt['key'] );
-same( '補記，不當成重複付款', array( YSAttempts::STATE_PAID, '', 0, 1 ), array( $attempt['state'], $attempt['flag'], notes( $order, '退掉其中一筆' ), completed( $order ) ) );
+same( '不當成重複付款', array( YSAttempts::STATE_PAID, '', 0, 1 ), array( $attempt['state'], $attempt['flag'], notes( $order, '退掉其中一筆' ), completed( $order ) ) );
+same( 'PayNow 說成功兩次：請店家核對', 1, notes( $order, '成功付款 2 次' ) );
 
 title( '退款紀錄沒有存到' );
 $count  = YSPaynowMock::count( 'refund' );

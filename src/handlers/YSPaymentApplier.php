@@ -11,6 +11,7 @@
 namespace yangsheep\paynow\payment\handlers;
 
 use yangsheep\paynow\payment\api\YSPaymentResult;
+use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\customer\YSCards;
 use yangsheep\paynow\payment\utils\YSAmount;
 use yangsheep\paynow\payment\utils\YSAttempts;
@@ -185,6 +186,7 @@ final class YSPaymentApplier {
 
 		// 訂單就是用這一筆入帳的，只是當時沒有記到這次付款上：補記，不是重複付款。
 		if ( self::is_paid( $order ) && '' !== $result->txn && (string) $order->get_transaction_id() === $result->txn ) {
+			self::warn_repeat( $order, $attempt, $result );
 			self::save( $order, $attempt );
 			return self::PAID;
 		}
@@ -240,11 +242,13 @@ final class YSPaymentApplier {
 		self::put( $order, $attempt );
 
 		if ( ! self::complete( $order, $result->txn ) ) {
-			// 訂單沒有存到，但這次付款和付款日期可能已經寫進去：改回來，下一次通知或補查才會再入帳。
+			// 訂單沒有存到，但這次付款和付款日期可能已經寫進去：改回「還沒有結果」，下一次通知或補查再入帳。
 			$saved = YSOrderLock::fresh( $order->get_id() );
 			if ( $saved ) {
 				$saved->set_date_paid( null );
-				self::save( $saved, $before );
+				YSAttempts::mark_sent( $saved, $before );
+				$saved->save();
+				YSRecheck::start( $order->get_id(), $before['key'] );
 			}
 			return self::UNKNOWN;
 		}
@@ -481,6 +485,7 @@ final class YSPaymentApplier {
 	 * 交給 WooCommerce 入帳；回傳訂單是不是真的付清了
 	 *
 	 * 訂單存檔時遇到資料庫錯誤，WooCommerce 也會說成功，所以一律看資料庫裡的訂單。
+	 * 狀態和付款日期分開寫入，可能只存到日期：資料庫拒絕過寫入、狀態又和付款前一樣，就是沒有存到。
 	 *
 	 * @param \WC_Order $order 訂單。
 	 * @param string    $txn   交易編號。
@@ -494,13 +499,15 @@ final class YSPaymentApplier {
 			return $statuses;
 		};
 
+		$before = $order->get_status();
+		$errors = count( $GLOBALS['EZSQL_ERROR'] ?? array() ); // WordPress 記下的資料庫錯誤
 		add_filter( 'woocommerce_valid_order_statuses_for_payment_complete', $allow, 99, 2 );
 		$done = $order->payment_complete( $txn );
 		remove_filter( 'woocommerce_valid_order_statuses_for_payment_complete', $allow, 99 );
 
-		// 付款日期和訂單狀態分開寫入，只有日期不算；店家用自訂狀態時，再看交易編號有沒有存到。
 		$saved   = YSOrderLock::fresh( $order->get_id() );
-		$is_paid = $saved && ( $saved->is_paid() || ( $saved->get_date_paid() && (string) $saved->get_transaction_id() === $txn ) );
+		$is_lost = $saved && $saved->get_status() === $before && $order->get_status() !== $before && count( $GLOBALS['EZSQL_ERROR'] ?? array() ) > $errors;
+		$is_paid = $saved && ! $is_lost && self::is_paid( $saved );
 		if ( ! $done || ! $is_paid ) {
 			YSLogger::warning( 'WooCommerce 入帳時發生錯誤', array( 'order' => $order->get_id(), 'outcome' => $is_paid ? 'saved' : 'not_saved' ) );
 		}

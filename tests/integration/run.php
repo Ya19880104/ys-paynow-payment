@@ -74,7 +74,8 @@ function make_order( $method, $total = 1250, $user = 0 ) {
 	$order->set_payment_method( $gateways[ $method ] );
 	$order->save();
 	$GLOBALS['pnp']['orders'][] = $order->get_id();
-	return $order;
+	// 好幾組同時建立訂單時，資料庫偶爾會因為互相等待而拒絕寫入，金額就會是 0；和外掛無關，重建一張。
+	return (float) $total === (float) fresh( $order )->get_total() ? $order : make_order( $method, $total, $user );
 }
 function step( $step, $order, array $post = array() ) {
 	$_POST = wp_slash( array_merge( array( 'order_id' => (string) $order->get_id(), 'order_key' => $order->get_order_key() ), $post ) );
