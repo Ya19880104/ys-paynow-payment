@@ -170,7 +170,7 @@ final class YSPaymentApplier {
 
 		switch ( $result->state ) {
 			case YSPaymentResult::WAITING:
-				return self::waiting( $order, $attempt, $result );
+				return self::waiting( $order, $attempt, $result, $source );
 
 			case YSPaymentResult::FAILED:
 				return self::failed( $order, $attempt, $result, $source );
@@ -369,8 +369,9 @@ final class YSPaymentApplier {
 	 * @param \WC_Order       $order   訂單。
 	 * @param array           $attempt 這一次付款。
 	 * @param YSPaymentResult $result  結果。
+	 * @param string          $source  來源。
 	 */
-	private static function waiting( $order, array $attempt, YSPaymentResult $result ): string {
+	private static function waiting( $order, array $attempt, YSPaymentResult $result, string $source ): string {
 		if ( self::is_paid( $order ) ) {
 			return self::PAID;
 		}
@@ -405,6 +406,10 @@ final class YSPaymentApplier {
 			/* translators: %s: payment deadline */
 			$note = sprintf( __( 'PayNow 已取號，等顧客繳費。期限：%s', 'ys-paynow-payment' ), $attempt['due'] ? YSDates::text( $attempt['due'] ) : __( '依 PayNow 規定', 'ys-paynow-payment' ) );
 			if ( $order->has_status( array( 'pending', 'failed' ) ) ) {
+				// 客人正要改用別家付款時才查到，訂單已經存成那一家：改回來。排程查到的不改，他可能已經在別家付款。
+				if ( 'before_pay' === $source ) {
+					self::use_gateway( $order, $attempt['gateway'] );
+				}
 				$order->set_status( 'on-hold', $note );
 			} else {
 				$order->add_order_note( $note );

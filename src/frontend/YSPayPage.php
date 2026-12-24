@@ -324,7 +324,7 @@ final class YSPayPage {
 	/**
 	 * 按下付款時，前面送出的付款是什麼情況，見 YSRecheck::settle()
 	 *
-	 * 向 PayNow 查要花時間，這段時間可能剛好付清，或收到付款成功的通知，所以查完再看一次。
+	 * 向 PayNow 查要花時間，這段時間可能剛好付清、收到錢但要店家核對，或收到付款成功的通知，所以查完再看一次。
 	 *
 	 * @param \WC_Order $order 訂單。
 	 */
@@ -337,7 +337,7 @@ final class YSPayPage {
 		if ( 'clear' !== $state || ! $order ) {
 			return $state;
 		}
-		if ( $order->is_paid() ) {
+		if ( $order->is_paid() || ( $order->has_status( 'on-hold' ) && ! $order->needs_payment() ) ) {
 			return 'done';
 		}
 		return YSRecheck::has_claim( $order ) ? 'wait' : 'clear';

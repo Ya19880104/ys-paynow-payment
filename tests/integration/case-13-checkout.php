@@ -11,6 +11,7 @@ use yangsheep\paynow\payment\utils\YSOrderLock;
 $gateways = WC()->payment_gateways()->payment_gateways();
 $doing    = array( 'status' => 'processing', 'payment' => array( 'status' => 'Processing' ) );
 $declined = array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'meta' => array( 'respCode' => '51' ) ) );
+$number   = array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Pending', 'amount' => 1250, 'meta' => array( 'atmInfo' => array( 'bankCode' => '007', 'virtualAccountNo' => '96123456789012', 'expiredAt' => gmdate( 'Y-m-d\TH:i:s\Z', time() + 3 * DAY_IN_SECONDS ) ) ) ) );
 $hooks    = array(
 	'一般結帳' => 'woocommerce_checkout_order_processed',
 	'區塊結帳' => 'woocommerce_store_api_checkout_order_processed',
@@ -95,6 +96,13 @@ foreach ( $hooks as $name => $hook ) {
 	same( '不能再付', 'done', $place( $hook, $choose( $order ) ) );
 	same( '用前一次的付款入帳', array( 'processing', 'ys_paynow_credit' ), array( fresh( $order )->get_status(), fresh( $order )->get_payment_method() ) );
 
+	title( $name . '：其實已經取得虛擬帳號，網站還不知道' );
+	$order   = make_order( 'ys_paynow_atm' );
+	$attempt = send_onsite( $order );
+	YSPaynowMock::intent( $attempt['intent'], $number );
+	same( '不能再付', 'done', $place( $hook, $choose( $order ) ) );
+	same( '訂單改回虛擬帳號，不會同時列出另一家的匯款帳號，過期照樣自動取消', array( 'on-hold', 'ys_paynow_atm' ), array( fresh( $order )->get_status(), fresh( $order )->get_payment_method() ) );
+
 	title( $name . '：下單的同時，付款成功的通知來了' );
 	$order   = make_order( 'ys_paynow_credit' );
 	$attempt = send_onsite( $order );
@@ -128,6 +136,19 @@ foreach ( $hooks as $name => $hook ) {
 	same( '先不要付', 'wait', $place( $hook, $choose( $order ) ) );
 	same( '通知真的是在查詢的時候來的', 503, $code );
 
+	title( $name . '：正在查第二筆的時候，第一筆的錢進來了，但是金額不對' );
+	$order  = make_order( 'ys_paynow_credit' );
+	$first  = $refused( $order );
+	$second = send_onsite( $order );
+	YSPaynowMock::intent( $second['intent'], $declined );
+	YSPaynowMock::$before['query'] = function () use ( $notice, $first ) {
+		YSPaynowMock::$before = array();
+		YSPaynowMock::succeed( $first['intent'], array( 'amount' => 1000 ) );
+		$notice( $first );
+	};
+	same( '不能再付', 'done', $place( $hook, $choose( $order ) ) );
+	same( '訂單真的保留給店家核對', array( 'review', 'on-hold' ), array( attempt( $order, $first['key'] )['flag'], fresh( $order )->get_status() ) );
+
 	title( $name . '：改選的還是 PayNow' );
 	$order = make_order( 'ys_paynow_credit' );
 	send_onsite( $order );
@@ -136,6 +157,17 @@ foreach ( $hooks as $name => $hook ) {
 		same( $method . '：到付款頁再確認，這裡不用問', array( 'clear', $count ), array( $place( $hook, $choose( $order, $method ) ), YSPaynowMock::count( 'query' ) ) );
 	}
 }
+
+title( '已經放行、正在別家的付款頁，排程才查到先前取過號' );
+$order   = make_order( 'ys_paynow_atm' );
+$attempt = send_onsite( $order );
+age( $order, $attempt['key'], 16 * MINUTE_IN_SECONDS );
+YSPaynowMock::set( 'rules', array( 'query' => 'down' ) );
+same( '等了 15 分鐘還沒有回應：可以改用別家', 'clear', $place( 'woocommerce_checkout_order_processed', $choose( $order ) ) );
+YSPaynowMock::set( 'rules', array() );
+YSPaynowMock::intent( $attempt['intent'], $number );
+YSRecheck::run( $order->get_id(), $attempt['key'] );
+same( '付款方式不動，別家的付款才對得到訂單', array( 'on-hold', 'bacs' ), array( fresh( $order )->get_status(), fresh( $order )->get_payment_method() ) );
 
 title( '按下付款的同時，通知說前一筆付款成功' );
 $order  = make_order( 'ys_paynow_credit' );

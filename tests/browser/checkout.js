@@ -290,6 +290,25 @@ const cases = {
 		await p.waitForURL('**paynow.com.tw**', { timeout: 40000 });
 		c.same('跳轉付款送到 PayNow', 'https://test.paynow.com.tw/service/etopm.aspx', p.url());
 	},
+	async blockpaid(c) {
+		// 其實已經付成功，回區塊結帳改用銀行轉帳：說明和訂單連結要留在畫面上
+		const p = await c.open({ admin: true });
+		await member(c);
+		await cart(c);
+		await block(c, 'ys_paynow_credit');
+		await placeBlock(c);
+		await p.waitForURL('**order-pay**', { timeout: 40000 });
+		await c.ready();
+		const id = orderId(p.url());
+		await leaveBank(c, 'success');
+		await block(c, 'bacs');
+		await placeBlock(c);
+		await refused(c, 'block-paid');
+		c.same('用前一次的付款入帳', ['processing', 'ys_paynow_credit'], await c.tool('look', { id }).then((x) => [x.status, x.method]));
+		await refusal(c).locator('a').click();
+		await p.waitForURL('**order-received**');
+		c.same('連結到這張訂單', id, orderId(p.url()));
+	},
 	async blockother(c) {
 		// 銀行驗證做到一半，回區塊結帳改用銀行轉帳
 		const p = await c.open({ admin: true });
