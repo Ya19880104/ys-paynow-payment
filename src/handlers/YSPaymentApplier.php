@@ -485,7 +485,7 @@ final class YSPaymentApplier {
 	 * 交給 WooCommerce 入帳；回傳訂單是不是真的付清了
 	 *
 	 * 訂單存檔時遇到資料庫錯誤，WooCommerce 也會說成功，所以一律看資料庫裡的訂單。
-	 * 狀態和付款日期分開寫入，可能只存到日期：資料庫拒絕過寫入、狀態又和付款前一樣，就是沒有存到。
+	 * 狀態和付款日期分開寫入，可能只存到日期：資料庫拒絕過訂單的寫入、狀態又和付款前一樣，就是沒有存到。
 	 *
 	 * @param \WC_Order $order 訂單。
 	 * @param string    $txn   交易編號。
@@ -506,7 +506,8 @@ final class YSPaymentApplier {
 		remove_filter( 'woocommerce_valid_order_statuses_for_payment_complete', $allow, 99 );
 
 		$saved   = YSOrderLock::fresh( $order->get_id() );
-		$is_lost = $saved && $saved->get_status() === $before && $order->get_status() !== $before && count( $GLOBALS['EZSQL_ERROR'] ?? array() ) > $errors;
+		$failed  = preg_grep( '/^\s*(INSERT INTO|UPDATE)\s+`?\w*(posts|wc_orders)\b/i', array_column( array_slice( $GLOBALS['EZSQL_ERROR'] ?? array(), $errors ), 'query' ) );
+		$is_lost = $failed && $saved && $saved->get_status() === $before && $order->get_status() !== $before;
 		$is_paid = $saved && ! $is_lost && self::is_paid( $saved );
 		if ( ! $done || ! $is_paid ) {
 			YSLogger::warning( 'WooCommerce 入帳時發生錯誤', array( 'order' => $order->get_id(), 'outcome' => $is_paid ? 'saved' : 'not_saved' ) );

@@ -184,7 +184,7 @@ function hold_lock( $order ) {
 function broken_db( $pattern, callable $run ) {
 	global $wpdb;
 	$break = function ( $query ) use ( $pattern ) {
-		return preg_match( '/^\s*(INSERT|UPDATE)\b/i', $query ) && preg_match( $pattern, $query ) ? 'SELECT * FROM ys_pnp_broken' : $query;
+		return preg_match( '/^\s*(INSERT|UPDATE)\b/i', $query ) && preg_match( $pattern, $query ) ? $query . ' ys_pnp_broken )' : $query;
 	};
 	$quiet = $wpdb->suppress_errors( true );
 	add_filter( 'query', $break );

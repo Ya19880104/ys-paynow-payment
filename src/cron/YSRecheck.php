@@ -18,6 +18,7 @@ use yangsheep\paynow\payment\handlers\YSPaymentApplier;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSLockBusyException;
 use yangsheep\paynow\payment\utils\YSOptions;
+use yangsheep\paynow\payment\utils\YSOrderLock;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -131,6 +132,7 @@ final class YSRecheck {
 		}
 
 		// 更早的已經由排程處理，只看最近三次；PayNow 沒有回應時也不再問下一次，避免顧客等太久。
+		$since  = time();
 		$state  = 'clear';
 		$silent = array();
 		foreach ( array_slice( YSAttempts::unsettled( $order ), -3, null, true ) as $attempt ) {
@@ -162,6 +164,10 @@ final class YSRecheck {
 				}
 			}
 			if ( YSPaymentApplier::UNKNOWN === $outcome ) {
+				// PayNow 說付過了，但訂單剛好沒有存到：會改成「剛剛送出」等下一次入帳，這時不能讓他再付一次。
+				if ( YSAttempts::sent_since( YSOrderLock::fresh( $order_id ), $since ) ) {
+					return 'wait';
+				}
 				$silent[ $attempt['route'] ] = true;
 			}
 		}

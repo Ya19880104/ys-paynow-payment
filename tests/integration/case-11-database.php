@@ -69,6 +69,43 @@ $pay_broken( '入帳時訂單完全沒有存到', 'ys_paynow_credit', '/INTO \w+
 $pay_broken( '入帳時只有狀態沒有存到', 'ys_paynow_credit', $status_row );
 $pay_broken( '虛擬帳號入帳時只有狀態沒有存到', 'ys_paynow_atm', $status_row );
 
+title( '網站本來就有別的查詢一直失敗，又有外掛把付清的虛擬帳號訂單改回「保留」' );
+$order   = make_order( 'ys_paynow_atm' );
+$attempt = send_onsite( $order );
+fresh( $order )->update_status( 'on-hold' );
+YSPaynowMock::succeed( $attempt['intent'], array(), array( 'lastFourDigitsOfCard' => '' ) );
+$keep = function ( $id ) {
+	global $wpdb;
+	$quiet = $wpdb->suppress_errors( true );
+	$wpdb->query( 'SELECT * FROM ys_pnp_broken' );
+	$wpdb->suppress_errors( $quiet );
+	wc_get_order( $id )->update_status( 'on-hold' );
+};
+add_action( 'woocommerce_payment_complete', $keep );
+$results = array();
+foreach ( array( 1, 2, 3 ) as $time ) {
+	$results[] = YSRecheck::check( $order->get_id(), attempt( $order, $attempt['key'] ), 'webhook' );
+}
+remove_action( 'woocommerce_payment_complete', $keep );
+same( '只入帳一次', array( array( Applier::PAID, Applier::PAID, Applier::PAID ), 1, 'on-hold', true ), array( $results, completed( $order ), fresh( $order )->get_status(), (bool) fresh( $order )->get_date_paid() ) );
+
+title( '跳轉付款已經付了，客人再付一次時剛好存不進去' );
+$order  = make_order( 'paynow-credit' );
+$fields = $open( $order );
+YSPaynowMock::set( 'legacy', array( $fields['OrderNo'] => '1,8000001112240000009_1111_1' ) );
+same(
+	'不讓他再付一次',
+	'wait',
+	broken_db(
+		$status_row,
+		function () use ( $order ) {
+			return YSRecheck::settle( $order->get_id() );
+		}
+	)
+);
+same( '存得進去之後就入帳', array( 'done', 'processing' ), array( YSRecheck::settle( $order->get_id() ), fresh( $order )->get_status() ) );
+YSPaynowMock::set( 'legacy', array() );
+
 title( '店家用自訂狀態，別的外掛又改了交易編號' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
