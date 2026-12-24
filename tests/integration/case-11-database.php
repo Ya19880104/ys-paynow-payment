@@ -69,6 +69,18 @@ $pay_broken( '入帳時訂單完全沒有存到', 'ys_paynow_credit', '/INTO \w+
 $pay_broken( '入帳時只有狀態沒有存到', 'ys_paynow_credit', $status_row );
 $pay_broken( '虛擬帳號入帳時只有狀態沒有存到', 'ys_paynow_atm', $status_row );
 
+title( '補查到最後一次，訂單還是存不進去' );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+YSPaynowMock::succeed( $attempt['intent'] );
+broken_db(
+	$status_row,
+	function () use ( $order, $attempt ) {
+		YSRecheck::run( $order->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
+	}
+);
+same( '告訴店家錢已經收到', array( 'pending', 1 ), array( fresh( $order )->get_status(), notes( $order, '一直沒有存成已付款' ) ) );
+
 title( '網站本來就有別的查詢一直失敗，又有外掛把付清的虛擬帳號訂單改回「保留」' );
 $order   = make_order( 'ys_paynow_atm' );
 $attempt = send_onsite( $order );

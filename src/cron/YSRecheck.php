@@ -310,6 +310,9 @@ final class YSRecheck {
 				/* translators: %s: payment number */
 				$message = __( '顧客送出付款後 24 小時，PayNow 還是顯示「處理中」（單號 %s），通常是沒有做完銀行驗證。如果客人說已經扣款，請到 PayNow 核對。', 'ys-paynow-payment' );
 				$mail    = false;
+			} elseif ( $answer->is( YSPaymentResult::PAID ) ) {
+				/* translators: %s: payment number */
+				$message = __( 'PayNow 已經收到這筆付款（單號 %s），但是訂單一直沒有存成已付款，可能是資料庫或其他外掛出錯。請核對後把訂單改成「處理中」。', 'ys-paynow-payment' );
 			} else {
 				/* translators: %s: payment number */
 				$message = __( '付款送出後 24 小時，還是查不到結果（單號 %s）。請到 PayNow 核對有沒有扣款。', 'ys-paynow-payment' );

@@ -13,6 +13,8 @@ namespace yangsheep\paynow\payment\handlers;
 use yangsheep\paynow\payment\api\YSPaymentResult;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\customer\YSCards;
+use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
+use yangsheep\paynow\payment\gateways\YSRedirectGateway;
 use yangsheep\paynow\payment\utils\YSAmount;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSDates;
@@ -111,6 +113,16 @@ final class YSPaymentApplier {
 	}
 
 	/**
+	 * 訂單現在選的是不是 PayNow 的付款方式（付款紀錄還在，但客人可能已經改用別家的）
+	 *
+	 * @param \WC_Order $order 訂單。
+	 */
+	public static function is_ours( $order ): bool {
+		$method = $order->get_payment_method();
+		return isset( YSOnsiteGateway::types()[ $method ] ) || YSRedirectGateway::knows( $method );
+	}
+
+	/**
 	 * 依結果分派
 	 *
 	 * @param \WC_Order       $order   訂單。
@@ -194,8 +206,8 @@ final class YSPaymentApplier {
 		// 付款以前訂單就已經是付清的。
 		if ( self::is_paid( $order ) ) {
 			$attempt['flag'] = 'duplicate';
-			if ( '' === (string) $order->get_transaction_id() ) {
-				// 店家自己改成已付款的訂單，補上這一筆的資料。
+			if ( self::is_ours( $order ) && '' === (string) $order->get_transaction_id() ) {
+				// 店家自己改成已付款的訂單，補上這一筆的資料。改用別家付款方式的不寫，免得被當成那一家的交易編號。
 				$order->set_transaction_id( $result->txn );
 				self::store_card( $order, $attempt, $result );
 			}
@@ -508,7 +520,7 @@ final class YSPaymentApplier {
 			$done = $order->payment_complete( $txn );
 		} catch ( \Throwable $e ) {
 			// WooCommerce 存好訂單才通知其他外掛，而且只接得住一般例外；其他外掛的程式錯誤（例如 TypeError）會一路中斷到這裡。
-			$crash = $e->getMessage() . ' @ ' . str_replace( wp_normalize_path( ABSPATH ), '', wp_normalize_path( $e->getFile() ) ) . ':' . $e->getLine();
+			$crash = self::crash( $e );
 		}
 		remove_filter( 'woocommerce_valid_order_statuses_for_payment_complete', $allow, 99 );
 
@@ -623,11 +635,31 @@ final class YSPaymentApplier {
 	/**
 	 * 寫回並存檔
 	 *
+	 * WooCommerce 存好訂單才通知其他外掛；它們出錯時只留紀錄，否則給店家的信和後面的補查都會漏掉。真的沒有存到才往外丟。
+	 *
 	 * @param \WC_Order $order   訂單。
 	 * @param array     $attempt 這一次付款。
+	 * @throws \Throwable 沒有存到。
 	 */
 	private static function save( $order, array $attempt ) {
 		self::put( $order, $attempt );
-		$order->save();
+		try {
+			$order->save();
+		} catch ( \Throwable $e ) {
+			$saved = YSOrderLock::fresh( $order->get_id() );
+			if ( ! $saved || YSAttempts::get( $saved, $attempt['key'] ) !== $attempt ) {
+				throw $e;
+			}
+			YSLogger::warning( '其他外掛處理訂單時發生錯誤', array( 'order' => $order->get_id(), 'attempt' => $attempt['key'], 'reason' => self::crash( $e ) ) );
+		}
+	}
+
+	/**
+	 * 其他外掛的錯誤內容與位置，看得出是哪一個外掛
+	 *
+	 * @param \Throwable $e 錯誤。
+	 */
+	private static function crash( \Throwable $e ): string {
+		return $e->getMessage() . ' @ ' . str_replace( wp_normalize_path( ABSPATH ), '', wp_normalize_path( $e->getFile() ) ) . ':' . $e->getLine();
 	}
 }

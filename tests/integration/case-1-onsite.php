@@ -275,6 +275,21 @@ YSPaynowMock::succeed( $attempt['intent'] );
 same( '記為重複', Applier::DUPLICATE, YSRecheck::check( $order->get_id(), $attempt, 'webhook' ) );
 same( '交易編號不覆蓋', 'MANUAL-1', fresh( $order )->get_transaction_id() );
 
+title( '改用貨到付款的訂單，後來又收到 PayNow 的錢' );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+$changed = fresh( $order );
+$changed->set_payment_method( 'cod' );
+$changed->set_status( 'processing' );
+$changed->save();
+YSPaynowMock::succeed( $attempt['intent'] );
+same( '重複付款', Applier::DUPLICATE, YSRecheck::check( $order->get_id(), $attempt, 'webhook' ) );
+$saved = fresh( $order );
+same( '交易編號只寫在備註，不寫到別家付款方式的訂單', array( '', 1 ), array( $saved->get_transaction_id(), notes( $order, attempt( $order )['txn'] ) ) );
+$saved->update_meta_data( YSOrderMeta::CARD, array( 'last4' => '4242' ) );
+$rows = array( 'payment_method' => array( 'value' => '貨到付款' ) );
+same( '不會顯示「貨到付款（末四碼）」', $rows, YSOrderDisplay::totals( $rows, $saved ) );
+
 title( '分期' );
 $order   = make_order( 'ys_paynow_installment', 6000 );
 $attempt = send_onsite( $order );
@@ -367,6 +382,36 @@ $attempt = $wait_atm( $order );
 YSPaynowMock::succeed( $card['intent'], array( 'amount' => 1000 ) );
 same( '前一次刷卡其實有收到，金額不符', Applier::REVIEW, YSRecheck::check( $order->get_id(), attempt( $order, $card['key'] ), 'webhook' ) );
 same( '有一筆待核對：不取消', array( 'on-hold', YSAttempts::STATE_EXPIRED ), $expire( $order, $attempt ) );
+
+title( '訂單轉成保留時，別的外掛發生程式錯誤' );
+$review  = '請核對後再出貨或退款';
+$mails   = mails_with( $review );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+YSPaynowMock::succeed( $attempt['intent'], array( 'amount' => 1000 ) );
+$check = function () use ( &$order, &$attempt ) {
+	return YSRecheck::check( $order->get_id(), $attempt, 'webhook' );
+};
+$stopped = false;
+try {
+	other_plugin_breaks( $check, 'woocommerce_before_order_object_save' );
+} catch ( \TypeError $e ) {
+	$stopped = true;
+}
+same( '連訂單都存不了：不當成處理過', array( true, 'pending', YSAttempts::STATE_SENT ), array( $stopped, fresh( $order )->get_status(), attempt( $order )['state'] ) );
+$outcome = other_plugin_breaks( $check, 'woocommerce_order_status_on-hold' );
+same( '金額不符：照樣保留並寄信給店家', array( Applier::REVIEW, 'on-hold', $mails + 1 ), array( $outcome, fresh( $order )->get_status(), mails_with( $review ) ) );
+$order   = make_order( 'ys_paynow_atm' );
+$attempt = send_onsite( $order );
+$plans   = on_plan( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ) );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Pending', 'meta' => array( 'atmInfo' => array( 'bankCode' => '007', 'virtualAccountNo' => '96123456789012', 'expiredAt' => gmdate( 'Y-m-d\TH:i:s\Z', $due ) ) ) ) ) );
+other_plugin_breaks(
+	function () use ( $order, $attempt ) {
+		YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
+	},
+	'woocommerce_order_status_on-hold'
+);
+same( '取號：照樣排下一次補查', array( 'on-hold', YSAttempts::STATE_WAITING, $plans + 1 ), array( fresh( $order )->get_status(), attempt( $order )['state'], on_plan( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ) ) ) );
 
 title( '過了繳費期限，一直問不到 PayNow' );
 $order   = make_order( 'ys_paynow_atm' );

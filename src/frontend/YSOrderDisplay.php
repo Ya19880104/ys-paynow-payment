@@ -105,9 +105,12 @@ final class YSOrderDisplay {
 	 * @param \WC_Order $order 訂單。
 	 */
 	public static function totals( $rows, $order ) {
-		$card = $order instanceof \WC_Order ? $order->get_meta( YSOrderMeta::CARD ) : array();
+		if ( ! $order instanceof \WC_Order || ! YSPaymentApplier::is_ours( $order ) ) {
+			return $rows;
+		}
+		$card = $order->get_meta( YSOrderMeta::CARD );
 		$card = is_array( $card ) ? $card : array();
-		if ( ! $card && $order instanceof \WC_Order && YSRedirectGateway::knows( $order->get_payment_method() ) ) {
+		if ( ! $card && YSRedirectGateway::knows( $order->get_payment_method() ) ) {
 			$card['last4'] = (string) $order->get_meta( YSOrderMeta::OLD_PAN_NO4 );
 		}
 		if ( empty( $card['last4'] ) || ! isset( $rows['payment_method']['value'] ) ) {

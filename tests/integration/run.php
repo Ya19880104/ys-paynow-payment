@@ -195,16 +195,16 @@ function broken_db( $pattern, callable $run ) {
 		$wpdb->suppress_errors( $quiet );
 	}
 }
-/** 執行期間，訂單一變成處理中，別的外掛就發生程式錯誤（例如 PHP 8 的 TypeError，WooCommerce 接不住） */
-function other_plugin_breaks( callable $run ) {
+/** 執行期間，一到這個掛鉤，別的外掛就發生程式錯誤（例如 PHP 8 的 TypeError，WooCommerce 接不住） */
+function other_plugin_breaks( callable $run, $hook = 'woocommerce_order_status_processing' ) {
 	$break = function () {
 		throw new TypeError( '別的外掛壞了' );
 	};
-	add_action( 'woocommerce_order_status_processing', $break );
+	add_action( $hook, $break );
 	try {
 		return $run();
 	} finally {
-		remove_action( 'woocommerce_order_status_processing', $break );
+		remove_action( $hook, $break );
 	}
 }
 function mails_with( $text ) {
@@ -261,12 +261,12 @@ try {
 		}
 		foreach ( YSAttempts::all( $order ) as $key => $attempt ) {
 			foreach ( range( 0, 5 ) as $n ) {
-				as_unschedule_all_actions( YSRecheck::HOOK, array( $id, $key, $n ), YSRecheck::GROUP );
+				as_unschedule_all_actions( YSRecheck::HOOK, array( $id, (string) $key, $n ), YSRecheck::GROUP );
 			}
 		}
 		foreach ( array_keys( YSRefunds::all( $order ) ) as $key ) {
 			foreach ( range( 0, 5 ) as $n ) {
-				as_unschedule_all_actions( YSRefunds::HOOK, array( $id, $key, $n ), YSRecheck::GROUP );
+				as_unschedule_all_actions( YSRefunds::HOOK, array( $id, (string) $key, $n ), YSRecheck::GROUP );
 			}
 		}
 		as_unschedule_all_actions( YSSubscriptions::RETRY, array( $id ), YSRecheck::GROUP );
