@@ -195,6 +195,18 @@ fresh( $renewal )->update_status( 'failed' );
 $charge( $renewal );
 same( '店家確認沒有收到、改成失敗後，可以重新扣款', array( 'processing', 'active', $count + 1 ), array( fresh( $renewal )->get_status(), $status( $subscription ), YSPaynowMock::count( 'charge' ) ) );
 
+title( '續扣：客人自己付的那一筆，通知說付款成功，過了一天還是查不到' );
+$renewal = $renew( $subscription );
+$attempt = send_onsite( fresh( $renewal ) );
+YSRecheck::claim( $renewal->get_id(), $attempt['key'] );
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+$times = 0;
+while ( $times < 20 && tick( YSRecheck::CLAIM, $renewal, $attempt['key'] ) ) {
+	++$times;
+}
+same( '不扣款，先保留訂單，告訴店家沒收到時怎麼做', array( $count, 'on-hold', 1 ), array( YSPaynowMock::count( 'charge' ), fresh( $renewal )->get_status(), notes( $renewal, '沒有收到，把訂單改成「失敗」，就能重新扣款或請客人付款' ) ) );
+
 title( '續扣：綁定的卡被拒，改用預設卡' );
 $second = new \yangsheep\paynow\payment\customer\YSCardToken();
 $second->set_token( 'card-token-B' );

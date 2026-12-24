@@ -276,14 +276,29 @@ list( $order, $first ) = $two( 16 );
 $notice( $first );
 same( '通知說第一筆付款成功：不能再付', array( 'wait', 1 ), $ask( $order ) );
 YSPaynowMock::set( 'rules', array() );
+$order = make_order( 'ys_paynow_credit' );
+$first = send_onsite( $order );
+YSPaynowMock::intent( $first['intent'], $doing );
+foreach ( array( 2, 3, 4 ) as $n ) {
+	$next = send_onsite( $order, array( 'again' => '1' ) );
+	YSPaynowMock::intent( $next['intent'], $doing );
+	age( $order, $next['key'], 16 * MINUTE_IN_SECONDS );
+}
+YSPaynowMock::set( 'rules', array( 'query' => 'down' ) );
+same( '送出過四筆，剛送出的是最早建立的那一筆：不能再付', array( 'wait', 1 ), $ask( $order ) );
+YSPaynowMock::set( 'rules', array() );
 
 title( '通知說付款成功，還沒有確認以前客人要再付一次' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
 age( $order, $attempt['key'], HOUR_IN_SECONDS );
 YSRecheck::run( $order->get_id(), $attempt['key'], 3 );
-same( '先前判成沒有付款：可以再付', array( YSAttempts::STATE_UNPAID, 'clear' ), array( attempt( $order )['state'], $ask( $order )[0] ) );
+$is_cancelled = function () use ( $order ) {
+	return apply_filters( 'woocommerce_cancel_unpaid_order', true, fresh( $order ) );
+};
+same( '先前判成沒有付款：可以再付，逾時也會取消', array( YSAttempts::STATE_UNPAID, 'clear', true ), array( attempt( $order )['state'], $ask( $order )[0], $is_cancelled() ) );
 $notice( $attempt );
+same( '通知來了：WooCommerce 不能因為逾時取消訂單', false, $is_cancelled() );
 same( '通知來了，PayNow 查到的還是沒有付款：不能再付', 'wait', $ask( $order )[0] );
 YSPaynowMock::intent( $attempt['intent'], $doing );
 same( 'PayNow 說還在處理：不能再付', 'wait', $ask( $order )[0] );

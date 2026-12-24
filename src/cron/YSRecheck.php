@@ -196,7 +196,7 @@ final class YSRecheck {
 		} else {
 			/* translators: %s: payment number */
 			$message = __( 'PayNow 說過這筆付款成功了（單號 %s），但是過了 24 小時還是沒有確認。請到 PayNow 核對有沒有收到這筆錢；有收到，就到訂單頁按「向 PayNow 查詢」，還是不行再把訂單改成「處理中」。', 'ys-paynow-payment' );
-			if ( $attempt && $attempt['auto'] ) {
+			if ( $order->has_status( 'on-hold' ) ) {
 				$message .= __( '沒有收到，把訂單改成「失敗」，就能重新扣款或請客人付款。', 'ys-paynow-payment' );
 			}
 		}
@@ -244,10 +244,16 @@ final class YSRecheck {
 				return self::is_claimed( $order_id, $attempt );
 			}
 		);
-		$recent  = array_reverse( array_slice( YSAttempts::unsettled( $order ), -3, null, true ), true );
-		$state   = 'clear';
-		$silent  = array();
-		foreach ( $claimed + $recent as $attempt ) {
+		$recent  = YSAttempts::unsettled( $order );
+		uasort(
+			$recent,
+			function ( $a, $b ) {
+				return (int) $b['sent'] <=> (int) $a['sent'];
+			}
+		);
+		$state  = 'clear';
+		$silent = array();
+		foreach ( $claimed + array_slice( $recent, 0, 3, true ) as $attempt ) {
 			$is_onsite = YSAttempts::ONSITE === $attempt['route'];
 			$age       = time() - (int) $attempt['sent'];
 			$is_new    = $age < ( $attempt['auto'] ? DAY_IN_SECONDS : self::HOLD_SECONDS );
@@ -286,7 +292,7 @@ final class YSRecheck {
 	}
 
 	/**
-	 * 還不確定有沒有付款，或客人取過號、還沒過期時，先不讓 WooCommerce 自動取消訂單
+	 * 還不確定有沒有付款、PayNow 說付過款還沒有記好，或客人取過號、還沒過期時，先不讓 WooCommerce 自動取消訂單
 	 *
 	 * @param bool      $cancel 是否取消。
 	 * @param \WC_Order $order  訂單。
@@ -296,6 +302,11 @@ final class YSRecheck {
 			return $cancel;
 		}
 
+		foreach ( YSAttempts::all( $order ) as $attempt ) {
+			if ( self::is_claimed( $order->get_id(), $attempt ) ) {
+				return false;
+			}
+		}
 		foreach ( YSAttempts::in_state( $order, YSAttempts::STATE_SENT, YSAttempts::STATE_WAITING ) as $key => $attempt ) {
 			$until = YSAttempts::STATE_SENT === $attempt['state'] ? (int) $attempt['sent'] + DAY_IN_SECONDS : self::last_check( $attempt );
 			if ( time() < $until ) {
