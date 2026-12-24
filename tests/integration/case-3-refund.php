@@ -368,6 +368,10 @@ YSRefunds::follow_up( $order->get_id(), (string) array_key_first( YSRefunds::all
 same( '再查還是同一個代碼：繼續等，不說沒退成', array( array( 'processing' ), 0 ), array( $records( $order ), notes( $order, '沒有退成功' ) ) );
 YSPaynowMock::set( 'refund_reason', '' );
 YSPaynowMock::set( 'refund_status', 'success' );
+$order = $paid_onsite();
+YSPaynowMock::set( 'rules', array( 'refund' => array( 'http' => 400, 'body' => array( 'status' => 400, 'message' => 'Bad Request', 'result' => array( 'rejectReason' => '退款失敗：R037' ) ) ) ) );
+same( '代碼放在 HTTP 400 的內容裡，也一樣', array( true, array( 'processing' ), 1250.0 ), array( $refund( $order, '1250' ), $records( $order ), $refunded( $order ) ) );
+YSPaynowMock::set( 'rules', array() );
 
 title( '站內付：店家已經在 PayNow 後台退過，WooCommerce 還沒有登記' );
 $elsewhere = '用「手動退款」登記';

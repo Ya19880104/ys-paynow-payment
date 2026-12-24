@@ -44,6 +44,8 @@ same( '422', 'rejected', $answer( 422, '' ) );
 same( '502', 'unknown', $answer( 502, '' ) );
 same( '轉址', 'unknown', $answer( 302, '' ) );
 same( '連不到', 'unknown', Api::interpret( new WP_Error() )['outcome'] );
+$refused = array( 'response' => array( 'code' => 400 ), 'body' => json_encode( array( 'status' => 400, 'message' => 'Bad Request', 'result' => array( 'rejectReason' => '退款失敗：R037' ) ) ) );
+same( '拒絕時，內容裡的原因也留下來', 'Bad Request 退款失敗：R037', Api::interpret( $refused )['message'] );
 
 // 付款狀態。
 $state = function ( $outer, $inner, $meta = array(), $top = array() ) {

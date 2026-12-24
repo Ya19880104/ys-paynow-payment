@@ -233,6 +233,8 @@ final class YSPaynowApi {
 		if ( $code >= 400 && $code < 500 && ! in_array( $code, array( 408, 409 ), true ) ) {
 			if ( 401 === $code || 403 === $code ) {
 				$text = __( 'PayNow 不接受這把私鑰，或這個功能還沒有開通。', 'ys-paynow-payment' );
+			} elseif ( isset( $result['rejectReason'] ) && is_string( $result['rejectReason'] ) ) {
+				$text = trim( $text . ' ' . $result['rejectReason'] );
 			}
 			return self::answer( 'rejected', $code, $text, array(), $id );
 		}
