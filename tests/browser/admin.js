@@ -155,9 +155,9 @@ const cases = {
 		await p.fill('[name="ys_paynow_bank[bank]"]', '7');
 		const form = await box(c).evaluate((el) => ({ url: el.closest('form').getAttribute('action') || '', body: new URLSearchParams(new FormData(el.closest('form'))).toString() }));
 		const saved = await c.ctx.request.post(new URL(form.url, p.url()).href, { data: form.body, headers: { 'content-type': 'application/x-www-form-urlencoded' }, maxRedirects: 0 });
-		const other = await (await c.ctx.request.get(ADMIN + 'profile.php')).text();
+		await c.ctx.request.get(ADMIN + 'profile.php');
 		await p.goto(new URL(saved.headers().location, BASE).href, { waitUntil: 'load' });
-		c.same('提示被別人看掉，PayNow 區塊裡還是有原因', [302, true, true], [saved.status(), other.includes('銀行代碼要 3 碼'), (await box(c).innerText()).includes('銀行代碼要 3 碼')]);
+		c.same('提示被別人看掉，PayNow 區塊裡還是有原因', [302, 0, true], [saved.status(), await p.locator('#woocommerce_errors', { hasText: '銀行代碼要 3 碼' }).count(), (await box(c).innerText()).includes('銀行代碼要 3 碼')]);
 		await box(c).screenshot({ path: shotFile('box-bank-wrong') });
 		await edit(c, o.id);
 		await p.fill('[name="ys_paynow_bank[bank]"]', '7');
