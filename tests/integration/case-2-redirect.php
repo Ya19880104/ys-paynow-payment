@@ -35,6 +35,17 @@ YSRecheck::run( $order->get_id(), $fields['OrderNo'], 0 );
 ok( '補查確認', attempt( $order )['confirmed'] );
 same( '交易編號以查到的為準', '8000001112240000009', fresh( $order )->get_transaction_id() );
 
+title( '沿用舊外掛的過濾器' );
+$change = function ( $fields, $order ) {
+	return array( 'OrderInfo' => '訂單 ' . $order->get_id(), 'TotalPrice' => '1', 'OrderNo' => 'X' ) + $fields;
+};
+$order = make_order( 'paynow-credit' );
+add_filter( 'paynow_transaction_args_paynow-credit', $change, 10, 2 );
+$fields = $open( $order );
+remove_filter( 'paynow_transaction_args_paynow-credit', $change, 10 );
+same( '可以改商品說明，不能改金額與單號', array( '訂單 ' . $order->get_id(), '1250', attempt( $order )['key'] ), array( $fields['OrderInfo'], $fields['TotalPrice'], $fields['OrderNo'] ) );
+same( '照樣入帳', Applier::PAID, legacy_receive( legacy_post( $order, array( 'TranStatus' => 'S' ) ) ) );
+
 title( '假的成功' );
 $order = make_order( 'paynow-credit' );
 $open( $order );
