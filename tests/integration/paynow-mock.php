@@ -188,7 +188,7 @@ final class YSPaynowMock {
 	public static function http( $pre, $args, $url ) {
 		$host = (string) wp_parse_url( $url, PHP_URL_HOST );
 		if ( 'sandboxapi.paynow.com.tw' === $host || 'api.paynow.com.tw' === $host ) {
-			return self::rest( $args, (string) wp_parse_url( $url, PHP_URL_PATH ) );
+			return self::rest( $args, (string) wp_parse_url( $url, PHP_URL_PATH ), 'api.paynow.com.tw' === $host );
 		}
 		if ( 'test.paynow.com.tw' === $host || 'www.paynow.com.tw' === $host ) {
 			return self::legacy( $args );
@@ -213,7 +213,7 @@ final class YSPaynowMock {
 		return self::reply( 200, array( 'status' => 200, 'type' => 'success', 'message' => '', 'result' => $result, 'requestId' => 'mock' ) );
 	}
 
-	private static function rest( array $args, string $path ) {
+	private static function rest( array $args, string $path, bool $is_production ) {
 		$body   = is_string( $args['body'] ?? null ) ? json_decode( $args['body'], true ) : null;
 		$method = $args['method'];
 		$op     = 'GET' === $method ? 'get' : 'post';
@@ -249,7 +249,7 @@ final class YSPaynowMock {
 		if ( 'html' === $rule ) {
 			return array( 'headers' => array(), 'body' => '<html>502 Bad Gateway</html>', 'response' => array( 'code' => 502, 'message' => '' ), 'cookies' => array(), 'filename' => null );
 		}
-		$keys = array_merge( array( self::PRIVATE_KEY ), self::get( 'more_keys', array() ) );
+		$keys = array_merge( array( self::PRIVATE_KEY ), self::get( 'more_keys', array() ), $is_production ? self::get( 'production_keys', array() ) : array() );
 		$key  = str_replace( 'Bearer ', '', $args['headers']['Authorization'] ?? '' );
 		$http = self::get( 'key_answers', array() )[ $key ] ?? 0;
 		if ( $http ) {

@@ -256,7 +256,20 @@ def restore(s):
     s.same('之後重新結帳一次：照這一次選的', ('redirect', 'paynow-credit'), open_page('paynow-credit', opened + 1))
 
 
-TESTS = [onsite, back, redirect_ok, redirect_fail, atm, barcode, apple, two_tabs, choose_wait, member, restore]
+def refund_broken(s):
+    # PayNow 退款之後別的外掛出錯，WooCommerce 刪掉剛登記的退款：不能再退一次
+    o = s.tool('order', method='ys_paynow_credit')
+    r = s.ajax('prepare', o)
+    s.ajax('check', o, attempt=r['attempt'])
+    s.tool('intent', id=r['secret'][:-7], change='"success"')
+    s.ajax('confirm', o, attempt=r['attempt'])
+    s.same('正常退款', (True, [True]), (s.tool('refund', id=o['id'], amount=100)['done'], [x['booked'] for x in s.look(o)['refunds']]))
+    s.same('別的外掛出錯', '測試：別的外掛出錯', s.tool('refund', id=o['id'], amount=500, broken=1)['done'])
+    s.same('請求結束時改回還沒登記', [('done', True), ('done', False)], [(x['state'], x['booked']) for x in s.look(o)['refunds']])
+    s.same('再退一次先擋下', (True, 2), ('還沒有確定結果' in s.tool('refund', id=o['id'], amount=500)['done'], len(s.look(o)['refunds'])))
+
+
+TESTS = [onsite, back, redirect_ok, redirect_fail, atm, barcode, apple, two_tabs, choose_wait, member, restore, refund_broken]
 
 
 def run(test):

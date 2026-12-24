@@ -366,6 +366,22 @@ $order = $paid_onsite();
 same( '撥款超過 180 天：錢會退，要多等幾天', array( true, array( 'processing' ), 1250.0, 1 ), array( $refund( $order, '1250' ), $records( $order ), $refunded( $order ), notes( $order, '工作天' ) ) );
 YSRefunds::follow_up( $order->get_id(), (string) array_key_first( YSRefunds::all( fresh( $order ) ) ), 0 );
 same( '再查還是同一個代碼：繼續等，不說沒退成', array( array( 'processing' ), 0 ), array( $records( $order ), notes( $order, '沒有退成功' ) ) );
+$rows = array_map(
+	function ( $row ) {
+		return array( 'rejectReason' => '' ) + $row;
+	},
+	YSPaynowMock::get( 'refunds' )
+);
+YSPaynowMock::set( 'refunds', $rows );
+YSRefunds::follow_up( $order->get_id(), (string) array_key_first( YSRefunds::all( fresh( $order ) ) ), 1 );
+same( '再查只說拒絕、沒有原因：繼續等，不請店家再退一次', array( array( 'processing' ), 0 ), array( $records( $order ), notes( $order, '沒有退成功' ) ) );
+YSPaynowMock::set( 'refund_reason', '退款失敗：R017' );
+$whole = '取消了整筆';
+$order = $paid_onsite();
+$mails = mails_with( $whole );
+$lose( $order, '300' );
+YSRefunds::recheck( $order->get_id() );
+same( '斷線後才查到整筆被取消：補登，並寄信告訴店家剩下的也會退', array( array( 'processing' ), 300.0, 1, $mails + 1 ), array( $records( $order ), $refunded( $order ), notes( $order, $whole ), mails_with( $whole ) ) );
 YSPaynowMock::set( 'refund_reason', '' );
 YSPaynowMock::set( 'refund_status', 'success' );
 $order = $paid_onsite();
@@ -378,7 +394,9 @@ $elsewhere = '用「手動退款」登記';
 $order     = $paid_onsite();
 $add_row( $order, 'success' );
 $count = YSPaynowMock::count( 'refund' );
-same( '不送出，說明怎麼做', array( true, $count, 0.0, array() ), array( false !== strpos( (string) $refund( $order, '500' ), $elsewhere ), YSPaynowMock::count( 'refund' ), $refunded( $order ), $records( $order ) ) );
+$said  = (string) $refund( $order, '500' );
+same( '不送出，說明怎麼做', array( true, $count, 0.0, array() ), array( false !== strpos( $said, $elsewhere ), YSPaynowMock::count( 'refund' ), $refunded( $order ), $records( $order ) ) );
+ok( '全額登記後不能再按，所以也說明還沒退的要到 PayNow 後台退', false !== strpos( $said, '還沒退的，請直接在 PayNow 後台退' ) );
 $by_hand( $order, '500' );
 same( '登記之後還可以再退', array( true, 800.0 ), array( $refund( $order, '300' ), $refunded( $order ) ) );
 $order = $paid_onsite();
@@ -419,6 +437,11 @@ ok( '提醒', false !== strpos( (string) $refund( $order, '1250' ), '退款帳�
 $with_bank = fresh( $order );
 $with_bank->update_meta_data( YSOrderMeta::REFUND_BANK, array( 'bank' => '007', 'branch' => '0123', 'account' => '12345678901' ) );
 $with_bank->save();
+YSPaynowMock::set( 'refund_status', 'rejected' );
+YSPaynowMock::set( 'refund_reason', '退款失敗：R014' );
+same( '帳戶填錯：說明要改哪裡，填過的還在', array( true, '12345678901' ), array( false !== strpos( (string) $refund( $order, '1250' ), '退款帳戶不對' ), fresh( $order )->get_meta( YSOrderMeta::REFUND_BANK )['account'] ) );
+YSPaynowMock::set( 'refund_reason', '' );
+YSPaynowMock::set( 'refund_status', 'success' );
 same( '退款', true, $refund( $order, '1250' ) );
 $sent = YSPaynowMock::last( 'refund' );
 same( '帳戶', array( '007', '0123', '12345678901' ), array( $sent['bankCode'], $sent['bankBranchCode'], $sent['bankAccount'] ) );
@@ -499,6 +522,16 @@ $mails = mails_with( $whole );
 same( '整筆取消、退全額：照樣登記，不用另外處理', array( true, 1250.0, 1, $mails ), array( $refund( $order, '1250' ), $refunded( $order ), notes( $order, $whole ), mails_with( $whole ) ) );
 $order = $paid_redirect();
 same( '整筆取消、只退一部分：寄信告訴店家', array( true, 300.0, 1, $mails + 1 ), array( $refund( $order, '300' ), $refunded( $order ), notes( $order, $whole ), mails_with( $whole ) ) );
+$no_mail = function ( $pre, $mail ) {
+	if ( false !== strpos( $mail['subject'], '需要核對' ) ) {
+		throw new Exception( '測試：寄信的外掛出錯' );
+	}
+	return $pre;
+};
+$order   = $paid_redirect();
+add_filter( 'pre_wp_mail', $no_mail, 0, 2 );
+same( '信寄不出去：退款照樣登記，備註也在', array( true, 300.0, 1 ), array( $refund( $order, '300' ), $refunded( $order ), notes( $order, $whole ) ) );
+remove_filter( 'pre_wp_mail', $no_mail, 0 );
 
 title( '跳轉付款退款：PayNow 系統出錯' );
 YSPaynowMock::set( 'legacy_refund', 'F_R000' );
@@ -531,13 +564,44 @@ $old->set_date_paid( time() - 5 * DAY_IN_SECONDS );
 $old->set_status( 'processing' );
 $old->save();
 ok( '可以退', $gateways['paynow-credit']->can_refund_order( fresh( $order ) ) );
+same( '提醒以前在 PayNow 後台退過的要先登記；自己收的款不用', array( array( true ), array( false ) ), array( $box( $order, '舊外掛收的' ), $box( $paid_redirect(), '舊外掛收的' ) ) );
 $set_query( $order, '3,2' );
 ok( '以前在 PayNow 後台退過、沒有登記的：不送出', false !== strpos( (string) $refund( $order, '500' ), $elsewhere ) );
 $set_query( $order, '1,8000001119990000001_1111_1' );
 same( '退款', true, $refund( $order, '1250' ) );
 $sent = YSPaynowMock::last( 'R_gp' );
+same( '登記過退款之後，不再提醒', array( false ), $box( $order, '舊外掛收的' ) );
 same( '用原本的單號', strtoupper( sha1( YSPaynowMock::WEB_NO . $order->get_order_number() . '1250' . YSPaynowMock::PASSWORD ) ), $sent['passcode'] );
 same( '交易編號', '8000001119990000001', $sent['buysafeno'] );
+
+title( 'PayNow 退款之後別的外掛出錯，WooCommerce 刪掉剛登記的退款' );
+foreach ( array( 'ys_paynow_credit' => 'refund', 'paynow-credit' => 'R_gp' ) as $method => $op ) {
+	$order = 'refund' === $op ? $paid_onsite() : $paid_redirect();
+	add_action( 'woocommerce_order_refunded', $fail );
+	$refund( $order, '500' );
+	remove_action( 'woocommerce_order_refunded', $fail );
+	$count = YSPaynowMock::count( $op );
+	same( $method . '：訂單上沒有退款', array( 0.0, 1 ), array( $refunded( $order ), notes( $order, 'NT$500' ) ) );
+	YSRefunds::check_booked( $order->get_id(), (string) array_key_first( YSRefunds::all( fresh( $order ) ) ) ); // 請求結束時執行
+	same( $method . '：訂單區塊有提醒', array( true ), $box( $order, '還沒有登記' ) );
+	same( $method . '：再退一次先擋下', array( true, $count ), array( false !== strpos( (string) $refund( $order, '500' ), $block ), YSPaynowMock::count( $op ) ) );
+	YSRefunds::recheck( $order->get_id() );
+	same( $method . '：按查詢就補上，之後可以再退', array( 500.0, true, 800.0 ), array( $refunded( $order ), $refund( $order, '300' ), $refunded( $order ) ) );
+}
+$order = $paid_onsite();
+$refund( $order, '500' );
+YSRefunds::check_booked( $order->get_id(), (string) array_key_first( YSRefunds::all( fresh( $order ) ) ) );
+same( '正常登記的不受影響', array( array( false ), true ), array( $box( $order, '還沒有登記' ), $refund( $order, '300' ) ) );
+$order        = $paid_onsite();
+$count_before = YSPaynowMock::count( 'refund' );
+add_action( 'woocommerce_order_refunded', $fail );
+$refund( $order, '1250' );
+YSRefunds::check_booked( $order->get_id(), (string) array_key_first( YSRefunds::all( fresh( $order ) ) ) );
+YSRefunds::recheck( $order->get_id() );
+remove_action( 'woocommerce_order_refunded', $fail );
+same( '補登時還是出錯：維持還沒登記，說明怎麼補', array( array( true ), 1, 0 ), array( $box( $order, '還沒有登記' ), notes( $order, '沒有登記成功' ), notes( $order, '金額不夠' ) ) );
+YSRefunds::recheck( $order->get_id() );
+same( '那個外掛修好之後，再按一次就補上', array( array( false ), 1, 1 ), array( $box( $order, '還沒有登記' ), notes( $order, '已經補登' ), YSPaynowMock::count( 'refund' ) - $count_before ) );
 
 title( '沒有 PayNow 付款的訂單' );
 $order = make_order( 'paynow-credit' );

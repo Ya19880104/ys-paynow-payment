@@ -58,7 +58,16 @@ YSPaynowMock::set( 'key_answers', array( 'other_private' => 403, YSPaynowMock::P
 same( '私鑰也不能查：分不出貼的是哪一種，不存', array( 'not_sure', 'new_public' ), array( $save( array( 'sandbox_public_key' => 'other_private' ) ), YSOptions::public_key() ) );
 YSPaynowMock::set( 'key_answers', array( 'other_private' => 403 ) );
 same( '那個環境還沒有私鑰：不存', array( 'not_sure', '' ), array( $save( array( 'production_public_key' => 'other_private' ) ), YSOptions::public_key( 'production' ) ) );
+foreach ( array( 429, 503 ) as $busy ) {
+	YSPaynowMock::set( 'key_answers', array( 'other_private' => 403, YSPaynowMock::PRIVATE_KEY => $busy ) );
+	same( '查私鑰時 PayNow 剛好忙碌（' . $busy . '）：請過幾分鐘再存', array( 'not_checked', 'new_public' ), array( $save( array( 'sandbox_public_key' => 'other_private' ) ), YSOptions::public_key() ) );
+}
 YSPaynowMock::set( 'key_answers', array() );
+
+title( '公鑰：貼成另一個環境的私鑰，而且從來沒有存過' );
+YSPaynowMock::set( 'production_keys', array( 'live_private' ) );
+same( '正式私鑰貼到測試公鑰：不存', array( 'same_key', 'new_public' ), array( $save( array( 'sandbox_public_key' => 'live_private' ) ), YSOptions::public_key() ) );
+YSPaynowMock::set( 'production_keys', array() );
 
 title( '付款方式開關' );
 $save();

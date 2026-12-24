@@ -163,7 +163,7 @@ final class YSSettingsTab {
 
 	/**
 	 * 儲存公鑰。公鑰會送到顧客的瀏覽器，所以先確認貼的不是私鑰：和存過的私鑰相同，或 PayNow 把它當私鑰收下，都不存。
-	 * 只有 401 明確代表「不是私鑰」；其他拒絕也可能是帳號還不能查，要同一個環境的私鑰查得到才算數。
+	 * 只有 401 明確代表「不是這個環境的私鑰」；其他拒絕也可能是帳號還不能查，要同一個環境的私鑰查得到才算數。
 	 *
 	 * @param string $env   環境。
 	 * @param string $value 新的公鑰。
@@ -181,15 +181,32 @@ final class YSSettingsTab {
 			if ( 'ok' === $answer['outcome'] ) {
 				return 'same_key';
 			}
-			if ( 'unknown' === $answer['outcome'] || 429 === $answer['http'] ) {
+			if ( self::is_busy( $answer ) ) {
 				return 'not_checked';
 			}
-			if ( 401 !== $answer['http'] && 'ok' !== ( new YSPaynowApi( $env ) )->list_refunds( 1, 1 )['outcome'] ) {
-				return 'not_sure';
+			if ( 401 !== $answer['http'] ) {
+				$private = ( new YSPaynowApi( $env ) )->list_refunds( 1, 1 );
+				if ( 'ok' !== $private['outcome'] ) {
+					return self::is_busy( $private ) ? 'not_checked' : 'not_sure';
+				}
+			}
+			// 貼成另一個環境的私鑰時，這個環境也不認得，要問那一邊。
+			$other = YSOptions::SANDBOX === $env ? YSOptions::PRODUCTION : YSOptions::SANDBOX;
+			if ( 'ok' === ( new YSPaynowApi( $other, $value ) )->list_refunds( 1, 1 )['outcome'] ) {
+				return 'same_key';
 			}
 		}
 		YSOptions::set( $env . '_public_key', $value );
 		return 'saved';
+	}
+
+	/**
+	 * PayNow 暫時沒有回答，過一會兒再問就好
+	 *
+	 * @param array $answer API 回應。
+	 */
+	private static function is_busy( array $answer ): bool {
+		return 'unknown' === $answer['outcome'] || 429 === $answer['http'];
 	}
 
 	/** 本外掛的付款方式；舊外掛還在運作時，跳轉的由它處理，不在這裡 */

@@ -4,6 +4,7 @@
  *
  * ?ys_pnp_tool=order   建立測試訂單，回傳編號、鑰匙、付款網址
  * ?ys_pnp_tool=intent  改一筆付款在 PayNow 的狀態
+ * ?ys_pnp_tool=refund  從 PayNow 退款；帶 broken 時，退款之後別的外掛會出錯
  * ?ys_pnp_tool=look    看訂單現在的內容
  * ?ys_pnp_tool=age     讓最近一次付款看起來是好一陣子以前送出的
  * ?ys_pnp_tool=method  直接換掉訂單的付款方式（模擬區塊結帳存草稿時蓋掉）
@@ -233,6 +234,19 @@ add_action(
 		if ( 'set' === $tool ) {
 			YSPaynowMock::set( (string) $in['name'], json_decode( (string) $in['value'], true ) );
 			wp_send_json( array( 'ok' => true ) );
+		}
+
+		if ( 'refund' === $tool ) {
+			if ( isset( $in['broken'] ) ) {
+				add_action(
+					'woocommerce_order_refunded',
+					function () {
+						throw new Exception( '測試：別的外掛出錯' );
+					}
+				);
+			}
+			$done = wc_create_refund( array( 'order_id' => absint( $in['id'] ), 'amount' => (string) $in['amount'], 'refund_payment' => true ) );
+			wp_send_json( array( 'done' => is_wp_error( $done ) ? $done->get_error_message() : true ) );
 		}
 
 		if ( 'look' === $tool ) {

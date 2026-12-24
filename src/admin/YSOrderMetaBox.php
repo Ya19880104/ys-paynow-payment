@@ -78,6 +78,9 @@ final class YSOrderMetaBox {
 		self::summary( $order, $paid ? $paid : YSAttempts::latest( $order ) );
 		self::attempts( $order );
 		self::refunds( $order );
+		if ( $paid && ! YSAttempts::all( $order ) && ! $order->get_total_refunded() ) {
+			echo '<p class="ys-paynow-info">' . esc_html__( '這筆是舊外掛收的款。如果以前在 PayNow 後台退過，請先用「手動退款」登記到這張訂單，避免退兩次。', 'ys-paynow-payment' ) . '</p>';
+		}
 		if ( $paid && YSRefunds::needs_bank( $paid ) && $order->get_remaining_refund_amount() > 0 ) {
 			self::bank( $order );
 		}
