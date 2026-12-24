@@ -55,4 +55,23 @@ final class YSOrderMeta {
 	const OLD_NEW_DATE    = '_paynow_new_date';
 	const OLD_DUE_DATE    = '_paynow_due_date';
 	const OLD_IBON_NO     = '_paynow_ibon_no';
+
+	/** 舊外掛的付款紀錄全部的名稱。物流與發票外掛的欄位也是 _paynow_ 開頭，所以要逐項列出 */
+	const OLD_PAYMENT = array(
+		self::OLD_TRAN_ID,
+		self::OLD_TRAN_STATUS,
+		self::OLD_PAN_NO4,
+		self::OLD_ERRDESC,
+		self::OLD_BANK_CODE,
+		self::OLD_ATM_NO,
+		self::OLD_NEW_DATE,
+		self::OLD_DUE_DATE,
+		self::OLD_IBON_NO,
+		'_paynow_errdes',
+		'_paynow_pay_status',
+		'_paynow_passcode2',
+		'barcode1',
+		'barcode2',
+		'barcode3',
+	);
 }

@@ -73,6 +73,22 @@ same( '訂閱綁到卡片', 'card-token-A', wcs_get_subscription( $subscription-
 same( '訂閱上沒有付款紀錄', array(), YSAttempts::all( wcs_get_subscription( $subscription->get_id() ) ) );
 same( '訂閱外掛認得這張卡在使用', 1, count( WCS_Payment_Tokens::get_subscriptions_from_token( $card ) ) );
 
+title( '續訂單要帶哪些欄位' );
+// 好用版擴充的物流、發票欄位也是 _paynow_ 開頭，要跟著每一期走；舊外掛的付款紀錄只屬於原來那張訂單。
+$others = array( '_paynow_shipping_logistic_service_id' => '01', '_paynow_ei_carrier_num' => '/ABC1234', '_ys_paynow_store_id' => '123456' );
+$old    = array_fill_keys( array( '_paynow_tran_id', '_paynow_tran_status', '_paynow_pan_no4', '_paynow_atm_no', '_paynow_bank_code', '_paynow_ibon_no', '_paynow_new_date', '_paynow_due_date', '_paynow_errdesc', '_paynow_errdes', '_paynow_pay_status', '_paynow_passcode2', 'barcode1', 'barcode2', 'barcode3' ), 'old' );
+$parent = wcs_get_subscription( $subscription->get_id() );
+foreach ( $others + $old as $name => $value ) {
+	$parent->update_meta_data( $name, $value );
+}
+$parent->save();
+$renewal = $renew( $subscription );
+$copied  = function ( array $names ) use ( $renewal ) {
+	return array_filter( array_combine( $names, array_map( array( fresh( $renewal ), 'get_meta' ), $names ) ) );
+};
+same( '物流與發票的資料帶到下一期', $others, $copied( array_keys( $others ) ) );
+same( '舊外掛的付款紀錄不帶', array(), $copied( array_keys( $old ) ) );
+
 title( '續扣成功' );
 $renewal = $renew( $subscription );
 same( '下一期沒有帶到舊的付款紀錄', array( array(), '', '' ), array( YSAttempts::all( $renewal ), (string) $renewal->get_meta( YSOrderMeta::CARD ), (string) $renewal->get_transaction_id() ) );

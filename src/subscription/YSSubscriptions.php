@@ -390,7 +390,7 @@ final class YSSubscriptions {
 	public static function keep_order_data_apart( $data ) {
 		foreach ( array_keys( (array) $data ) as $name ) {
 			$is_ours = 0 === strpos( $name, YSOrderMeta::PREFIX ) && YSOrderMeta::CARD_TOKEN !== $name;
-			if ( $is_ours || 0 === strpos( $name, '_paynow_' ) || in_array( $name, array( 'barcode1', 'barcode2', 'barcode3' ), true ) ) {
+			if ( $is_ours || in_array( $name, YSOrderMeta::OLD_PAYMENT, true ) ) {
 				unset( $data[ $name ] );
 			}
 		}
