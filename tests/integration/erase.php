@@ -14,6 +14,12 @@ defined( 'ABSPATH' ) || exit;
  */
 function ys_pnp_erase( $order ) {
 	global $wpdb;
+	// 訂閱外掛會在刪訂單時自己刪掉訂閱，但留下品項，所以先刪訂閱。
+	if ( 'shop_order' === $order->get_type() && function_exists( 'wcs_get_subscriptions_for_order' ) ) {
+		foreach ( wcs_get_subscriptions_for_order( $order, array( 'order_type' => 'parent' ) ) as $subscription ) {
+			ys_pnp_erase( $subscription );
+		}
+	}
 	$id = $order->get_id();
 	$order->remove_order_items();
 	$order->delete( true );

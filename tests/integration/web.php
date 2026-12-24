@@ -273,9 +273,6 @@ add_action(
 		if ( 'clean' === $tool ) {
 			$count = 0;
 			foreach ( wc_get_orders( array( 'limit' => 200, 'meta_key' => '_ys_pnp_test', 'meta_compare' => 'EXISTS', 'type' => 'shop_order' ) ) as $order ) {
-				foreach ( function_exists( 'wcs_get_subscriptions_for_order' ) ? wcs_get_subscriptions_for_order( $order, array( 'order_type' => 'any' ) ) : array() as $subscription ) {
-					ys_pnp_erase( $subscription );
-				}
 				ys_pnp_erase( $order );
 				++$count;
 			}

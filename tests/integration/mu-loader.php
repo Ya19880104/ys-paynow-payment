@@ -29,7 +29,8 @@ defined( 'ABSPATH' ) || exit;
 	}
 
 	// 只在這個瀏覽器裡當作舊的 PayNow 金流還在運作，用來測接手。
-	if ( $web && isset( $_COOKIE['ys_pnp_old'], $_COOKIE['ys_pnp_state'] ) && preg_match( '/^(plugin|woomp)[a-z0-9]{0,8}$/D', (string) $_COOKIE['ys_pnp_old'] ) && preg_match( '/^[a-z0-9]{1,16}$/D', (string) $_COOKIE['ys_pnp_state'] ) ) {
+	// 背景排程的請求不算：它沿用上一頁的 cookie，會把已經換掉的舊設定又帶回來。
+	if ( $web && 'as_async_request_queue_runner' !== ( $_REQUEST['action'] ?? '' ) && isset( $_COOKIE['ys_pnp_old'], $_COOKIE['ys_pnp_state'] ) && preg_match( '/^(plugin|woomp)[a-z0-9]{0,8}$/D', (string) $_COOKIE['ys_pnp_old'] ) && preg_match( '/^[a-z0-9]{1,16}$/D', (string) $_COOKIE['ys_pnp_state'] ) ) {
 		$kind = (string) $_COOKIE['ys_pnp_old'];
 		$flag = 'ys_pnp_mock_state_' . $_COOKIE['ys_pnp_state'] . '_' . $kind;
 		require $root . '/old-plugin.php';
