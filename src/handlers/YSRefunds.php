@@ -132,6 +132,12 @@ final class YSRefunds {
 			return self::error( __( '這張訂單正在處理別的動作，還沒有送出退款，請稍後再試。', 'ys-paynow-payment' ) );
 		}
 
+		add_action(
+			'shutdown',
+			function () use ( $order_id, $id ) {
+				self::check_booked( $order_id, $id );
+			}
+		);
 		$answer = self::send( $paid, $whole, '' !== trim( $reason ) ? trim( $reason ) : __( '店家退款', 'ys-paynow-payment' ), $bank );
 		try {
 			$state = self::update( $order_id, $id, self::state_of( $answer ), self::marks_of( $answer ), true );
@@ -155,12 +161,6 @@ final class YSRefunds {
 		if ( self::PROCESSING === $state ) {
 			self::schedule( $order_id, $id, 0 );
 		}
-		add_action(
-			'shutdown',
-			function () use ( $order_id, $id ) {
-				self::check_booked( $order_id, $id );
-			}
-		);
 		/* translators: %s: amount */
 		$note = self::DONE === $state ? __( 'PayNow 已退款 NT$%s。', 'ys-paynow-payment' ) : __( 'PayNow 已收到退款 NT$%s，處理中，有結果會再記在這裡。', 'ys-paynow-payment' );
 		self::note( $order_id, sprintf( $note, number_format( $whole ) ), $code );
@@ -399,8 +399,8 @@ final class YSRefunds {
 					$note = __( '退款 NT$%s 其實有送到，已經補登，不用再退一次。如果你已經自己登記過，請刪掉重複的那一筆。', 'ys-paynow-payment' );
 					if ( is_wp_error( $done ) ) {
 						if ( self::unbooked( $order ) >= $record['amount'] ) {
-							/* translators: %s: amount */
-							$order->add_order_note( sprintf( __( 'PayNow 其實已經收到退款 NT$%s，但 WooCommerce 沒有登記成功。請用「手動退款」補登，再按一次「向 PayNow 查詢」；不要再從 PayNow 退一次。', 'ys-paynow-payment' ), number_format( $record['amount'] ) ) );
+							/* translators: 1: amount, 2: error message */
+							$order->add_order_note( sprintf( __( 'PayNow 其實已經收到退款 NT$%1$s，但 WooCommerce 沒有登記成功（%2$s）。請用「手動退款」補登，再按一次「向 PayNow 查詢」；不要再從 PayNow 退一次。', 'ys-paynow-payment' ), number_format( $record['amount'] ), mb_substr( sanitize_text_field( $done->get_error_message() ), 0, 120 ) ) );
 							return null;
 						}
 						/* translators: %s: amount */
@@ -411,7 +411,7 @@ final class YSRefunds {
 				$record['booked'] = true;
 				self::put( $order, $record );
 				$order->save();
-				return array( sprintf( $note, number_format( $record['amount'] ) ), $record['code'] );
+				return array( sprintf( $note, number_format( $record['amount'] ) ), $record['code'] ?? '' );
 			}
 		);
 		if ( $result ) {
@@ -499,7 +499,7 @@ final class YSRefunds {
 			return true;
 		}
 		// 收下時的代碼說錢會退，後來只說拒絕、沒有原因：還是當成處理中，不能請店家再退一次。
-		$is_unclear = YSRefundCodes::is_refunding( $record['code'] ) && '' === self::words_of( $answer );
+		$is_unclear = YSRefundCodes::is_refunding( $record['code'] ?? '' ) && '' === self::words_of( $answer );
 		if ( self::REFUSED === $state && 'ok' === $answer['outcome'] && ! $is_unclear ) {
 			if ( ! self::update( $order->get_id(), $record['id'], $state, array(), false, self::PROCESSING ) ) {
 				return true;
@@ -749,15 +749,13 @@ final class YSRefunds {
 	/**
 	 * PayNow 說明退款結果的原文
 	 *
+	 * 請求成功時外層的 message 是「成功」，說的是這次請求，不是退款；退款的原因只在 rejectReason。
+	 *
 	 * @param array $answer API 回應。
 	 */
 	private static function words_of( array $answer ): string {
-		foreach ( array( $answer['result']['rejectReason'] ?? '', $answer['message'] ?? '' ) as $text ) {
-			if ( is_string( $text ) && '' !== trim( $text ) ) {
-				return sanitize_text_field( $text );
-			}
-		}
-		return '';
+		$text = 'ok' === $answer['outcome'] ? ( $answer['result']['rejectReason'] ?? '' ) : $answer['message'];
+		return is_string( $text ) ? sanitize_text_field( $text ) : '';
 	}
 
 	/**

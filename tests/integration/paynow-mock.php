@@ -210,7 +210,8 @@ final class YSPaynowMock {
 	}
 
 	private static function ok( array $result ) {
-		return self::reply( 200, array( 'status' => 200, 'type' => 'success', 'message' => '', 'result' => $result, 'requestId' => 'mock' ) );
+		// 官方範例的 message 是「成功」，說的是這次查詢，不是付款或退款的結果。
+		return self::reply( 200, array( 'status' => 200, 'type' => 'success', 'message' => '成功', 'result' => $result, 'requestId' => 'mock' ) );
 	}
 
 	private static function rest( array $args, string $path, bool $is_production ) {
