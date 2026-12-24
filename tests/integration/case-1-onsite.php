@@ -406,15 +406,14 @@ $is_new  = \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usag
 same( '舊版訂單儲存停在寫狀態之前：請店家手動修改', array( Applier::REVIEW ) + ( $is_new ? array( 1 => 'on-hold', 2 => 0 ) : array( 1 => 'pending', 2 => 1 ) ), array( $outcome, fresh( $order )->get_status(), notes( $order, '訂單狀態沒有存成「保留」' ) ) );
 $order   = make_order( 'ys_paynow_atm' );
 $attempt = send_onsite( $order );
-$plans   = on_plan( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ) );
 YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Pending', 'meta' => array( 'atmInfo' => array( 'bankCode' => '007', 'virtualAccountNo' => '96123456789012', 'expiredAt' => gmdate( 'Y-m-d\TH:i:s\Z', $due ) ) ) ) ) );
 other_plugin_breaks(
 	function () use ( $order, $attempt ) {
-		YSRecheck::run( $order->get_id(), $attempt['key'], 0 );
+		tick( YSRecheck::HOOK, $order, $attempt['key'] );
 	},
 	'woocommerce_order_status_on-hold'
 );
-same( '取號：照樣排下一次補查', array( 'on-hold', YSAttempts::STATE_WAITING, $plans + 1 ), array( fresh( $order )->get_status(), attempt( $order )['state'], on_plan( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ) ) ) );
+same( '取號：照樣排下一次補查', array( 'on-hold', YSAttempts::STATE_WAITING, true ), array( fresh( $order )->get_status(), attempt( $order )['state'], null !== tick( YSRecheck::HOOK, $order, $attempt['key'] ) ) );
 
 title( '過了繳費期限，一直問不到 PayNow' );
 $order   = make_order( 'ys_paynow_atm' );

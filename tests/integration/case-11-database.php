@@ -74,13 +74,20 @@ title( '補查到最後一次，訂單還是存不進去' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
 YSPaynowMock::succeed( $attempt['intent'] );
-broken_db(
+no_plan( YSRecheck::HOOK, $order, $attempt['key'] );
+$times = broken_db(
 	$status_row,
 	function () use ( $order, $attempt ) {
 		YSRecheck::run( $order->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
+		same( '先不打擾店家，自己再試一天', 0, mails_about( $order ) );
+		$times = 0;
+		while ( $times < 20 && tick( YSRecheck::CLAIM, $order, $attempt['key'] ) ) {
+			++$times;
+		}
+		return $times;
 	}
 );
-same( '告訴店家錢已經收到', array( 'pending', 1 ), array( fresh( $order )->get_status(), notes( $order, '再到訂單頁按「向 PayNow 查詢」重新入帳' ) ) );
+same( '告訴店家錢已經收到：備註與信各一則', array( 'pending', count( YSRecheck::CLAIM_STEPS ), 1, 1 ), array( fresh( $order )->get_status(), $times, notes( $order, '再到訂單頁按「向 PayNow 查詢」重新入帳' ), mails_about( $order ) ) );
 same( '排除問題後按查詢就入帳，之後可以退款', array( Applier::PAID, 'processing', true ), array( YSOrderMetaBox::look_up( fresh( $order ) ), fresh( $order )->get_status(), $gateways['ys_paynow_credit']->can_refund_order( fresh( $order ) ) ) );
 
 title( '網站本來就有別的查詢一直失敗，又有外掛把付清的虛擬帳號訂單改回「保留」' );

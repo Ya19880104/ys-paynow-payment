@@ -55,13 +55,25 @@ final class YSPaymentApplier {
 	public static function apply( int $order_id, string $key, YSPaymentResult $result, string $source ): string {
 		self::$alert = '';
 
-		$outcome = YSOrderLock::run(
-			$order_id,
-			function ( $order ) use ( $key, $result, $source ) {
-				$attempt = YSAttempts::get( $order, $key );
-				return $attempt ? self::decide( $order, $attempt, $result, $source ) : self::UNKNOWN;
+		$outcome = self::UNKNOWN;
+		try {
+			$outcome = YSOrderLock::run(
+				$order_id,
+				function ( $order ) use ( $key, $result, $source ) {
+					$attempt = YSAttempts::get( $order, $key );
+					return $attempt ? self::decide( $order, $attempt, $result, $source ) : self::UNKNOWN;
+				}
+			);
+		} finally {
+			// 收到錢就一定要記到。訂單正在處理、資料庫拒絕寫入或其他外掛出錯而沒有記到的，自己接著查，不靠別人再通知。
+			if ( $result->is( YSPaymentResult::PAID ) && ! self::is_booked( $order_id, $key ) ) {
+				YSRecheck::claim( $order_id, $key );
+				if ( self::PAID !== $outcome ) { // 訂單已經入帳、只差付款紀錄的，照樣算已付款。
+					$outcome     = self::UNKNOWN;
+					self::$alert = ''; // 存好的時候再寄；現在寄的話，PayNow 每重送一次店家就收到一封。
+				}
 			}
-		);
+		}
 
 		YSLogger::info(
 			'套用付款結果',
@@ -101,6 +113,18 @@ final class YSPaymentApplier {
 				}
 			}
 		);
+	}
+
+	/**
+	 * 資料庫裡，這一筆付款是不是已經記成已付款
+	 *
+	 * @param int    $order_id 訂單編號。
+	 * @param string $key      付款單號。
+	 */
+	public static function is_booked( int $order_id, string $key ): bool {
+		$order   = YSOrderLock::fresh( $order_id );
+		$attempt = $order ? YSAttempts::get( $order, $key ) : null;
+		return $attempt && YSAttempts::STATE_PAID === $attempt['state'];
 	}
 
 	/**
@@ -259,13 +283,12 @@ final class YSPaymentApplier {
 		self::put( $order, $attempt );
 
 		if ( ! self::complete( $order, $result->txn ) ) {
-			// 訂單沒有存到，但這次付款和付款日期可能已經寫進去：改回「還沒有結果」，下一次通知或補查再入帳。
+			// 訂單沒有存到，但這次付款和付款日期可能已經寫進去：改回「還沒有結果」，接著查的時候再入帳。
 			$saved = YSOrderLock::fresh( $order->get_id() );
 			if ( $saved ) {
 				$saved->set_date_paid( null );
 				YSAttempts::mark_sent( $saved, $before );
 				$saved->save();
-				YSRecheck::start( $order->get_id(), $before['key'] );
 			}
 			return self::UNKNOWN;
 		}

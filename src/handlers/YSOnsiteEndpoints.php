@@ -408,13 +408,10 @@ final class YSOnsiteEndpoints {
 		}
 
 		// 通知說成功，這一筆卻還沒有記成已付款：自己接著查，也請 PayNow 再送一次。
-		if ( isset( $data['status'] ) && is_string( $data['status'] ) && 'success' === strtolower( $data['status'] ) ) {
-			$saved = YSOrderLock::fresh( $order->get_id() );
-			$saved = $saved ? YSAttempts::get( $saved, $key ) : null;
-			if ( ! $saved || YSAttempts::STATE_PAID !== $saved['state'] ) {
-				YSRecheck::claim( $order->get_id(), $key );
-				$outcome = YSPaymentApplier::UNKNOWN;
-			}
+		$says_paid = isset( $data['status'] ) && is_string( $data['status'] ) && 'success' === strtolower( $data['status'] );
+		if ( $says_paid && ! YSPaymentApplier::is_booked( $order->get_id(), $key ) ) {
+			YSRecheck::claim( $order->get_id(), $key );
+			$outcome = YSPaymentApplier::UNKNOWN;
 		}
 		return YSPaymentApplier::UNKNOWN === $outcome ? array( 503, 'try again' ) : array( 200, 'OK' );
 	}

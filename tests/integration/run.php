@@ -255,18 +255,34 @@ function on_plan( $hook, array $args ) {
 		)
 	);
 }
-/** 時間到了：執行這次付款排好的下一次查詢。回傳第幾次、原本排的時間；沒有排就回 null */
+/** 時間到了：由真正的排程程式執行排好的下一次。回傳第幾次、原本排的時間、執行結果；沒有排就回 null */
 function tick( $hook, $order, $key ) {
 	foreach ( range( 0, 12 ) as $n ) {
 		$args = array( $order->get_id(), $key, $n );
-		$time = as_next_scheduled_action( $hook, $args, YSRecheck::GROUP );
-		if ( $time ) {
-			as_unschedule_all_actions( $hook, $args, YSRecheck::GROUP );
-			do_action_ref_array( $hook, $args );
-			return array( $n, $time );
+		$ids  = as_get_scheduled_actions(
+			array(
+				'hook'     => $hook,
+				'args'     => $args,
+				'group'    => YSRecheck::GROUP,
+				'status'   => ActionScheduler_Store::STATUS_PENDING,
+				'per_page' => 1,
+			),
+			'ids'
+		);
+		if ( $ids ) {
+			$id   = reset( $ids );
+			$time = as_next_scheduled_action( $hook, $args, YSRecheck::GROUP );
+			ActionScheduler::runner()->process_action( $id, 'ys-pnp-test' );
+			return array( $n, $time, ActionScheduler::store()->get_status( $id ) );
 		}
 	}
 	return null;
+}
+/** 清掉排好的查詢，像是早就查完了 */
+function no_plan( $hook, $order, $key ) {
+	foreach ( range( 0, 12 ) as $n ) {
+		as_unschedule_all_actions( $hook, array( $order->get_id(), $key, $n ), YSRecheck::GROUP );
+	}
 }
 
 try {

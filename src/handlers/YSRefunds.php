@@ -322,17 +322,22 @@ final class YSRefunds {
 	public static function follow_up( $order_id, $id, $step = 0 ) {
 		$order  = wc_get_order( (int) $order_id );
 		$record = $order ? ( self::all( $order )[ $id ] ?? null ) : null;
+		if ( ! $record || self::PROCESSING !== $record['state'] ) {
+			return;
+		}
+		// 先排好下一次才開始查：這一次萬一中途當掉，後面照樣有人接著查。
+		$is_last = ! isset( self::STEPS[ (int) $step + 1 ] );
+		if ( ! $is_last ) {
+			self::schedule( (int) $order_id, $id, (int) $step + 1 );
+		}
 		try {
-			if ( ! $record || self::PROCESSING !== $record['state'] || self::is_finished( $order, $record ) ) {
+			if ( self::is_finished( $order, $record ) || ! $is_last ) {
 				return;
 			}
 		} catch ( YSLockBusyException $e ) {
-			self::schedule( (int) $order_id, $id, (int) $step, 600 );
-			return;
-		}
-
-		if ( isset( self::STEPS[ (int) $step + 1 ] ) ) {
-			self::schedule( (int) $order_id, $id, (int) $step + 1 );
+			if ( $is_last ) {
+				self::schedule( (int) $order_id, $id, (int) $step, 600 );
+			}
 			return;
 		}
 

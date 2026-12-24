@@ -18,7 +18,6 @@ use yangsheep\paynow\payment\handlers\YSPaymentApplier;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSLockBusyException;
 use yangsheep\paynow\payment\utils\YSOptions;
-use yangsheep\paynow\payment\utils\YSOrderLock;
 use yangsheep\paynow\payment\utils\YSSignals;
 
 defined( 'ABSPATH' ) || exit;
@@ -57,21 +56,33 @@ final class YSRecheck {
 	}
 
 	/**
-	 * 送出付款後開始排查詢；已經排了就不重複
+	 * 送出付款後開始排查詢；5 分鐘內已經有的就不重複，排在更久以後的（同一筆隔一陣子才再送出）改成現在重新開始
 	 *
 	 * @param int    $order_id 訂單編號。
 	 * @param string $key      付款單號。
 	 */
 	public static function start( int $order_id, string $key ) {
-		if ( ! self::has_schedule( $order_id, $key ) ) {
-			self::schedule( $order_id, $key, 0, time() + self::STEPS[0] );
+		if ( ! function_exists( 'as_next_scheduled_action' ) ) {
+			return;
 		}
+		$when = time() + self::STEPS[0];
+		foreach ( array_keys( self::STEPS ) as $step ) {
+			$args = array( $order_id, $key, $step );
+			$next = as_next_scheduled_action( self::HOOK, $args, self::GROUP );
+			if ( true === $next || ( $next && $next <= $when ) ) {
+				return;
+			}
+			if ( $next ) {
+				as_unschedule_all_actions( self::HOOK, $args, self::GROUP );
+			}
+		}
+		self::schedule( $order_id, $key, 0, $when );
 	}
 
 	/**
-	 * PayNow 通知說付款成功，這裡卻沒有入帳（查不到、訂單正在處理、存不進去）：自己接著查，查到入帳為止
+	 * PayNow 說付款成功，這裡卻沒有記成已付款（通知來了但查不到、訂單正在處理、存不進去）：自己接著查，查到記好為止
 	 *
-	 * 官方沒有寫通知沒收好時會不會再送，不能只等它。以為沒付成的、過期的也一樣要查。
+	 * 官方沒有寫通知沒收好時會不會再送，不能只等它。訂單已經取消、以為沒付成或過期的，也一樣要查。
 	 *
 	 * @param int    $order_id 訂單編號。
 	 * @param string $key      付款單號。
@@ -83,21 +94,26 @@ final class YSRecheck {
 	}
 
 	/**
-	 * 排程執行：查一次，沒有結果就排下一次
+	 * 排程執行：查一次
+	 *
+	 * 先排好下一次才開始查：這一次萬一中途當掉，後面照樣有人接著查。已經有結果的，下一次一開始就會停。
 	 *
 	 * @param int    $order_id 訂單編號。
 	 * @param string $key      付款單號。
 	 * @param int    $step     第幾次。
 	 */
 	public static function run( $order_id, $key, $step = 0 ) {
-		$attempt = self::attempt( (int) $order_id, (string) $key );
+		$order_id = (int) $order_id;
+		$key      = (string) $key;
+		$step     = (int) $step;
+		$attempt  = self::attempt( $order_id, $key );
 		if ( ! $attempt || self::is_settled( $attempt ) ) {
 			return;
 		}
+		$is_last = ! self::plan_next( $order_id, $attempt, $step );
 
 		YSSignals::saw( YSSignals::CHECKED );
 		$was_paid = YSAttempts::STATE_PAID === $attempt['state'];
-		$step     = (int) $step;
 		try {
 			$answer = self::query( $attempt );
 
@@ -105,37 +121,27 @@ final class YSRecheck {
 			if ( YSAttempts::STATE_WAITING === $attempt['state'] && $answer->is( YSPaymentResult::UNPAID, YSPaymentResult::WAITING ) && time() > self::last_check( $attempt ) ) {
 				$answer = YSPaymentResult::make( YSPaymentResult::EXPIRED );
 			}
-			YSPaymentApplier::apply( (int) $order_id, $key, $answer, 'recheck' );
+			YSPaymentApplier::apply( $order_id, $key, $answer, 'recheck' );
 		} catch ( YSLockBusyException $e ) {
-			self::schedule( (int) $order_id, $key, $step, time() + 120 );
+			self::schedule( $order_id, $key, $step, time() + 120 );
 			return;
 		}
 
-		$attempt = self::attempt( (int) $order_id, (string) $key );
-		if ( $attempt && ! $was_paid && YSAttempts::STATE_PAID === $attempt['state'] && ! self::has_schedule( (int) $order_id, $key, self::CLAIM ) ) {
+		$attempt = self::attempt( $order_id, $key );
+		if ( $attempt && ! $was_paid && YSAttempts::STATE_PAID === $attempt['state'] && ! self::has_schedule( $order_id, $key, self::CLAIM ) ) {
 			YSSignals::saw( YSSignals::FOUND, $attempt['route'] );
 		}
-		if ( ! $attempt || self::is_settled( $attempt ) ) {
+		if ( ! $is_last || ! $attempt || self::is_settled( $attempt ) ) {
 			return;
 		}
-
-		if ( YSAttempts::STATE_WAITING === $attempt['state'] ) {
-			if ( time() <= self::last_check( $attempt ) + DAY_IN_SECONDS * 3 ) {
-				// 大多在取號後一天內繳費，這段時間查得勤一點。
-				$hours = time() - (int) $attempt['sent'] < DAY_IN_SECONDS ? 1 : 6;
-				self::schedule( (int) $order_id, $key, $step, time() + $hours * HOUR_IN_SECONDS );
-				return;
-			}
-		} elseif ( isset( self::STEPS[ $step + 1 ] ) ) {
-			self::schedule( (int) $order_id, $key, $step + 1, max( time() + 60, (int) $attempt['sent'] + self::STEPS[ $step + 1 ] ) );
-			return;
+		if ( YSAttempts::STATE_WAITING === $attempt['state'] && self::plan_next( $order_id, $attempt, $step ) ) {
+			return; // 最後一次才查到已經取號，繼續等繳費。
 		}
-
-		self::give_up( (int) $order_id, $attempt, $answer );
+		self::give_up( $order_id, $attempt, $answer );
 	}
 
 	/**
-	 * 排程執行：收到過付款成功的通知，再查一次；最後還是沒有入帳，就請店家核對
+	 * 排程執行：PayNow 說過付款成功，再查一次；最後還是沒有記好，就請店家核對
 	 *
 	 * @param int    $order_id 訂單編號。
 	 * @param string $key      付款單號。
@@ -152,26 +158,36 @@ final class YSRecheck {
 		if ( ! $is_old && ( ! $attempt || YSAttempts::STATE_PAID === $attempt['state'] ) ) {
 			return;
 		}
+		$is_last = ! isset( self::CLAIM_STEPS[ $step + 1 ] );
+		if ( ! $is_last ) {
+			self::schedule( $order_id, $key, $step + 1, time() + self::CLAIM_STEPS[ $step + 1 ] - self::CLAIM_STEPS[ $step ], self::CLAIM );
+		}
 
 		YSSignals::saw( YSSignals::CHECKED );
+		$answer = YSPaymentResult::make( YSPaymentResult::UNKNOWN );
 		try {
 			$attempt = $is_old ? YSAttempts::get( YSAttempts::adopt( $order ), $key ) : $attempt;
-			self::check( $order_id, $attempt, 'claim' );
+			$answer  = self::query( $attempt );
+			YSPaymentApplier::apply( $order_id, $key, $answer, 'claim' );
 		} catch ( YSLockBusyException $e ) {
-			unset( $e ); // 訂單還在處理，照樣排下一次。
+			unset( $e ); // 訂單還在處理，等下一次。
 		}
 
 		$order   = wc_get_order( $order_id );
 		$attempt = $order ? YSAttempts::get( $order, $key ) : null;
-		if ( ! $order || ( $attempt && YSAttempts::STATE_PAID === $attempt['state'] ) ) {
+		if ( ! $is_last || ! $order || ( $attempt && YSAttempts::STATE_PAID === $attempt['state'] ) ) {
 			return;
 		}
-		if ( isset( self::CLAIM_STEPS[ $step + 1 ] ) ) {
-			self::schedule( $order_id, $key, $step + 1, time() + self::CLAIM_STEPS[ $step + 1 ] - self::CLAIM_STEPS[ $step ], self::CLAIM );
+		if ( $attempt && YSAttempts::STATE_WAITING === $attempt['state'] ) {
+			self::start( $order_id, $key ); // PayNow 說還在等繳費：交回一般的補查，查到期限過後。
 			return;
 		}
-		/* translators: %s: payment number */
-		self::tell( $order_id, sprintf( __( 'PayNow 通知說這筆付款成功了（單號 %s），但是過了 24 小時，這筆付款還是沒有確認。請到 PayNow 核對有沒有收到這筆錢，再到訂單頁按「向 PayNow 查詢」。', 'ys-paynow-payment' ), $key ) );
+		$message = $answer->is( YSPaymentResult::PAID )
+			/* translators: %s: payment number */
+			? __( 'PayNow 已經收到這筆付款（單號 %s），但是訂單一直沒有存成已付款，可能是資料庫或其他外掛出錯。請先排除問題，再到訂單頁按「向 PayNow 查詢」重新入帳；還是不行，核對後把訂單改成「處理中」。', 'ys-paynow-payment' )
+			/* translators: %s: payment number */
+			: __( 'PayNow 說過這筆付款成功了（單號 %s），但是過了 24 小時還是沒有確認。請到 PayNow 核對有沒有收到這筆錢；有收到，就到訂單頁按「向 PayNow 查詢」，還是不行再把訂單改成「處理中」。', 'ys-paynow-payment' );
+		self::tell( $order_id, sprintf( $message, $key ) );
 	}
 
 	/**
@@ -199,7 +215,6 @@ final class YSRecheck {
 		}
 
 		// 更早的已經由排程處理，只看最近三次；PayNow 沒有回應時也不再問下一次，避免顧客等太久。
-		$since  = time();
 		$state  = 'clear';
 		$silent = array();
 		foreach ( array_slice( YSAttempts::unsettled( $order ), -3, null, true ) as $attempt ) {
@@ -231,8 +246,8 @@ final class YSRecheck {
 				}
 			}
 			if ( YSPaymentApplier::UNKNOWN === $outcome ) {
-				// PayNow 說付過了，但訂單剛好沒有存到：會改成「剛剛送出」等下一次入帳，這時不能讓他再付一次。
-				if ( YSAttempts::sent_since( YSOrderLock::fresh( $order_id ), $since ) ) {
+				// PayNow 說付過了，只是還沒有存進訂單，這時不能讓他再付一次。
+				if ( self::has_schedule( $order_id, $attempt['key'], self::CLAIM ) ) {
 					return 'wait';
 				}
 				$silent[ $attempt['route'] ] = true;
@@ -384,10 +399,7 @@ final class YSRecheck {
 				$message = __( '訂單收到付款成功的通知（單號 %s），但是向 PayNow 查詢時沒有這筆成功的付款。出貨前請到 PayNow 核對。', 'ys-paynow-payment' );
 			}
 		} elseif ( self::has_schedule( $order_id, $attempt['key'], self::CLAIM ) ) {
-			return; // 收到過付款成功的通知，還在接著查；最後由那邊告訴店家。
-		} elseif ( $answer->is( YSPaymentResult::PAID ) ) {
-			/* translators: %s: payment number */
-			$message = __( 'PayNow 已經收到這筆付款（單號 %s），但是訂單一直沒有存成已付款，可能是資料庫或其他外掛出錯。請先排除問題，再到訂單頁按「向 PayNow 查詢」重新入帳；還是不行，核對後把訂單改成「處理中」。', 'ys-paynow-payment' );
+			return; // PayNow 說過付款成功，還在接著查；最後由那邊告訴店家。
 		} elseif ( YSAttempts::STATE_WAITING === $attempt['state'] && $can_ask ) {
 			/* translators: %s: payment number */
 			$message = __( '繳費期限已經過了，還是問不到 PayNow 客人有沒有繳費（單號 %s）。請到 PayNow 核對，再決定要不要取消訂單。', 'ys-paynow-payment' );
@@ -423,6 +435,42 @@ final class YSRecheck {
 		if ( $mail ) {
 			YSNotifier::shop( $order_id, $message );
 		}
+	}
+
+	/**
+	 * 排好一般補查的下一次；已經是最後一次時不排，回 false
+	 *
+	 * @param int   $order_id 訂單編號。
+	 * @param array $attempt  這一次付款。
+	 * @param int   $step     現在是第幾次。
+	 */
+	private static function plan_next( int $order_id, array $attempt, int $step ): bool {
+		if ( YSAttempts::STATE_WAITING === $attempt['state'] ) {
+			if ( time() > self::last_check( $attempt ) + DAY_IN_SECONDS * 3 ) {
+				return false;
+			}
+			// 大多在取號後一天內繳費，這段時間查得勤一點。
+			$when = time() + ( time() - (int) $attempt['sent'] < DAY_IN_SECONDS ? 1 : 6 ) * HOUR_IN_SECONDS;
+		} else {
+			++$step;
+			if ( ! isset( self::STEPS[ $step ] ) ) {
+				return false;
+			}
+			$when = max( time() + 60, (int) $attempt['sent'] + self::STEPS[ $step ] );
+		}
+
+		// 訂單正在處理而晚兩分鐘重查的那一次，下一次已經排好了。
+		$planned = array(
+			'hook'     => self::HOOK,
+			'args'     => array( $order_id, $attempt['key'], $step ),
+			'group'    => self::GROUP,
+			'status'   => \ActionScheduler_Store::STATUS_PENDING,
+			'per_page' => 1,
+		);
+		if ( ! as_get_scheduled_actions( $planned, 'ids' ) ) {
+			self::schedule( $order_id, $attempt['key'], $step, $when );
+		}
+		return true;
 	}
 
 	/**

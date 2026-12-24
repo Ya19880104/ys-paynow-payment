@@ -14,6 +14,7 @@ $doing    = array( 'status' => 'processing', 'payment' => array( 'status' => 'Pr
 $declined = array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'meta' => array( 'respCode' => '51' ) ) );
 $number   = array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Pending', 'amount' => 1250, 'meta' => array( 'atmInfo' => array( 'bankCode' => '007', 'virtualAccountNo' => '96123456789012', 'expiredAt' => gmdate( 'Y-m-d\TH:i:s\Z', time() + 3 * DAY_IN_SECONDS ) ) ) ) );
 $last     = count( YSRecheck::STEPS ) - 1;
+$orders   = '/^\s*(INSERT INTO|UPDATE)\s+`?\w*(posts|postmeta|wc_orders\w*)`?\s/i'; // 訂單的所有資料表
 
 /** 顧客被送去 PayNow 的付款頁 */
 $open = function ( $order ) use ( $gateways ) {
@@ -38,6 +39,39 @@ while ( count( $times ) < 20 && $next = tick( YSRecheck::HOOK, $order, $attempt[
 	$times[] = $minutes( $next[1], $attempt['sent'] );
 }
 same( '5、15、30 分鐘，1、2、4、8、16、24 小時', array( 5, 15, 30, 60, 120, 240, 480, 960, 1440 ), $times );
+
+title( '按了付款沒有付成，過了幾小時回來再付' );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) );
+age( $order, $attempt['key'], 3 * HOUR_IN_SECONDS );
+foreach ( array( 0, 1, 2, 3, 4 ) as $n ) {
+	tick( YSRecheck::HOOK, $order, $attempt['key'] );
+}
+$later = array( $order->get_id(), $attempt['key'], 5 );
+same( '原本的下一次在一小時後', array( YSAttempts::STATE_NEW, 60 ), array( attempt( $order )['state'], $minutes( as_next_scheduled_action( YSRecheck::HOOK, $later, YSRecheck::GROUP ), time() ) ) );
+$again = send_onsite( $order );
+$next  = tick( YSRecheck::HOOK, $order, $attempt['key'] );
+same( '同一筆再送出：從 5 分鐘後重新查起，不會有兩組', array( $attempt['key'], 0, 5, 0 ), array( $again['key'], $next[0], $minutes( $next[1], time() ), on_plan( YSRecheck::HOOK, $later ) ) );
+
+title( '查到一半網站當掉' );
+foreach ( array( YSRecheck::HOOK, YSRecheck::CLAIM ) as $hook ) {
+	$order   = make_order( 'ys_paynow_credit' );
+	$attempt = send_onsite( $order );
+	YSPaynowMock::succeed( $attempt['intent'] );
+	if ( YSRecheck::CLAIM === $hook ) {
+		YSRecheck::claim( $order->get_id(), $attempt['key'] );
+	}
+	$next = other_plugin_breaks(
+		function () use ( $hook, $order, $attempt ) {
+			return tick( $hook, $order, $attempt['key'] );
+		},
+		'woocommerce_before_order_object_save'
+	);
+	same( $hook . '：這一次沒有查成', array( 0, 'failed', 'pending' ), array( $next[0], $next[2], fresh( $order )->get_status() ) );
+	$next = tick( $hook, $order, $attempt['key'] );
+	same( $hook . '：後面照樣有人接著查，入帳', array( 1, 'complete', 'processing' ), array( $next[0] ?? null, $next[2] ?? null, fresh( $order )->get_status() ) );
+}
 
 title( '取號之後什麼時候查' );
 $order   = make_order( 'ys_paynow_atm' );
@@ -106,7 +140,9 @@ same( '自己也接著查，只排一次', 1, on_plan( YSRecheck::CLAIM, array( 
 YSPaynowMock::set( 'rules', array() );
 $next = tick( YSRecheck::CLAIM, $order, $attempt['key'] );
 same( '一分鐘後就入帳', array( 1, 'processing', 1 ), array( $minutes( $next[1], time() ), fresh( $order )->get_status(), completed( $order ) ) );
-same( '入帳後不再查', null, tick( YSRecheck::CLAIM, $order, $attempt['key'] ) );
+$count = YSPaynowMock::count( 'query' );
+tick( YSRecheck::CLAIM, $order, $attempt['key'] );
+same( '入帳後不再查', array( $count, null ), array( YSPaynowMock::count( 'query' ), tick( YSRecheck::CLAIM, $order, $attempt['key'] ) ) );
 
 title( '入帳了的通知' );
 same( '再送一次：收下，不用接著查', array( 200, 0 ), array( $notice( $attempt ), on_plan( YSRecheck::CLAIM, array( $order->get_id(), $attempt['key'], 0 ) ) ) );
@@ -144,6 +180,65 @@ foreach ( $cases as $name => $case ) {
 	same( $name . '：一分鐘後查到', array( $case[3][0], YSAttempts::STATE_PAID, Applier::REVIEW === $case[3][1] ? 'review' : '' ), array( fresh( $order )->get_status(), $attempt['state'], $attempt['flag'] ) );
 }
 
+title( '付款成功的通知來了，但是訂單早就取消、那一筆也判定沒有付款，又剛好存不進去' );
+foreach ( array( 'ys_paynow_credit', 'paynow-credit' ) as $method ) {
+	$order   = make_order( $method );
+	$is_mine = 'ys_paynow_credit' === $method;
+	$attempt = $is_mine ? send_onsite( $order ) : $open( $order );
+	age( $order, $attempt['key'], DAY_IN_SECONDS );
+	YSRecheck::run( $order->get_id(), $attempt['key'], $last );
+	no_plan( YSRecheck::HOOK, $order, $attempt['key'] );
+	fresh( $order )->update_status( 'cancelled' );
+	same( $method . '：已經查完了', array( YSAttempts::STATE_UNPAID, 'cancelled' ), array( attempt( $order )['state'], fresh( $order )->get_status() ) );
+	$is_mine ? YSPaynowMock::succeed( $attempt['intent'] ) : YSPaynowMock::set( 'legacy', array( $attempt['key'] => '1,8000001112240000041_1111_1' ) );
+	$receive = function () use ( $is_mine, $notice, $order, $attempt ) {
+		return $is_mine ? $notice( $attempt ) : legacy_receive( legacy_post( $order, array( 'TranStatus' => 'S' ) ) );
+	};
+	$mails   = mails_about( $order );
+	$answer  = broken_db( $orders, $receive );
+	broken_db( $orders, $receive );
+	same( $method . '：請 PayNow 再送，自己也接著查', array( $is_mine ? 503 : Applier::UNKNOWN, 1 ), array( $answer, on_plan( YSRecheck::CLAIM, array( $order->get_id(), $attempt['key'], 0 ) ) ) );
+	same( $method . '：PayNow 重送幾次都先不寄信', $mails, mails_about( $order ) );
+	tick( YSRecheck::CLAIM, $order, $attempt['key'] );
+	same( $method . '：存好才寄一封', $mails + 1, mails_about( $order ) );
+	same( $method . '：一分鐘後存好，請店家核對', array( 'on-hold', YSAttempts::STATE_PAID, 'review' ), array( fresh( $order )->get_status(), attempt( $order )['state'], attempt( $order )['flag'] ) );
+}
+YSPaynowMock::set( 'legacy', array() );
+
+title( '訂單已經付清，又收到一筆，剛好存不進去' );
+$order = make_order( 'paynow-credit' );
+$first = $open( $order );
+$post  = legacy_post( $order, array( 'TranStatus' => 'S', 'BuysafeNo' => '8000001112240000051' ) );
+$open( $order );
+same( '第二筆先入帳', Applier::PAID, legacy_receive( legacy_post( $order, array( 'TranStatus' => 'S', 'BuysafeNo' => '8000001112240000052' ) ) ) );
+$answer = broken_db(
+	$orders,
+	function () use ( $post ) {
+		return legacy_receive( $post );
+	}
+);
+same( '請 PayNow 再送，自己也接著查', array( Applier::UNKNOWN, 1 ), array( $answer, on_plan( YSRecheck::CLAIM, array( $order->get_id(), $first['key'], 0 ) ) ) );
+YSPaynowMock::set( 'legacy', array( $first['key'] => '1,8000001112240000051_1111_1' ) );
+tick( YSRecheck::CLAIM, $order, $first['key'] );
+same( '一分鐘後記成重複付款', 'duplicate', attempt( $order, $first['key'] )['flag'] );
+YSPaynowMock::set( 'legacy', array() );
+
+title( '收到的錢和訂單金額不同，剛好存不進去，客人又要再付一次' );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+$now     = fresh( $order );
+foreach ( $now->get_items( 'fee' ) as $item ) {
+	$item->set_total( '1300' );
+	$item->save();
+}
+$now->calculate_totals( false );
+YSPaynowMock::succeed( $attempt['intent'] );
+$settle = function () use ( $order ) {
+	return YSRecheck::settle( $order->get_id() );
+};
+same( '不讓他再付一次', 'wait', broken_db( $orders, $settle ) );
+same( '存得進去之後，請店家核對', array( 'done', 'review' ), array( $settle(), attempt( $order )['flag'] ) );
+
 title( '訂單已經用第二筆付清，通知說第一筆也付款成功' );
 $order = make_order( 'ys_paynow_credit' );
 $first = send_onsite( $order );
@@ -170,7 +265,21 @@ while ( count( $times ) < 20 && $next = tick( YSRecheck::CLAIM, $order, $attempt
 	$times[] = $sum;
 }
 same( '1、5、15 分鐘，1、6、24 小時', array( 1, 5, 15, 60, 360, 1440 ), $times );
-same( '請店家核對：備註與信各一則，訂單不動', array( 1, $mails + 1, 'pending' ), array( notes( $order, 'PayNow 通知說這筆付款成功了' ), mails_about( $order ), fresh( $order )->get_status() ) );
+same( '請店家核對：備註與信各一則，訂單不動', array( 1, $mails + 1, 'pending' ), array( notes( $order, 'PayNow 說過這筆付款成功了' ), mails_about( $order ), fresh( $order )->get_status() ) );
+
+title( '虛擬帳號：通知說付款成功，PayNow 卻一直說還在等繳費' );
+$order   = make_order( 'ys_paynow_atm' );
+$attempt = send_onsite( $order );
+YSPaynowMock::intent( $attempt['intent'], $number );
+step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
+no_plan( YSRecheck::HOOK, $order, $attempt['key'] );
+$mails = mails_about( $order );
+$notice( $attempt );
+$times = 0;
+while ( $times < 20 && tick( YSRecheck::CLAIM, $order, $attempt['key'] ) ) {
+	++$times;
+}
+same( '不打擾店家，交回原本的補查', array( count( YSRecheck::CLAIM_STEPS ), $mails, 1 ), array( $times, mails_about( $order ), on_plan( YSRecheck::HOOK, array( $order->get_id(), $attempt['key'], 0 ) ) ) );
 
 title( '跳轉付款的成功通知，訂單剛好存不進去' );
 $order   = make_order( 'paynow-credit' );
@@ -269,11 +378,11 @@ title( '連線狀況：說得出原因' );
 $saw( array( 'onsite_notice' => $now - 7200, 'recheck' => $now - 60 ) );
 same( '正常', array( 1, 1, 0, 0 ), $sees( '最近收到：' . YSDates::text( $now - 7200 ), '最近執行：' . YSDates::text( $now - 60 ), '換過私鑰', '防火牆' ) );
 $saw( array( 'onsite_notice' => $now - 7200, 'onsite_refused' => $now - 60, 'redirect_refused' => $now - 120 ) );
-same( '簽章、檢查碼不對', array( 1, 1, 1, 1 ), $sees( YSDates::text( $now - 60 ), '換過私鑰', YSDates::text( $now - 120 ), '改過交易密碼' ) );
+same( '簽章、檢查碼不對', array( 1, 1, 1, 1 ), $sees( YSDates::text( $now - 60 ) . ' 收到簽章不對的通知', '換過私鑰', YSDates::text( $now - 120 ) . ' 收到檢查碼不對的結果', '改過交易密碼' ) );
 $saw( array( 'onsite_notice' => $now - 60, 'onsite_refused' => $now - 7200, 'onsite_found' => $now - 7200 ) );
 same( '之後又收到對的通知，就不再提醒', array( 0, 0 ), $sees( '換過私鑰', '防火牆' ) );
 $saw( array( 'redirect_notice' => $now - 7200, 'redirect_found' => $now - 60 ) );
-same( '最近的付款都是查到才入帳：請主機商檢查', array( 1, 1 ), $sees( YSDates::text( $now - 60 ), '防火牆' ) );
+same( '最近的付款都是查到才入帳：請主機商檢查', array( 1, 1 ), $sees( YSDates::text( $now - 60 ) . ' 有一筆付款沒有收到通知', '防火牆' ) );
 same( '跳轉付款：先確認 PayNow 那邊填的網址', 1, $sees( '請先確認 PayNow 商家專區' )[0] );
 
 title( '連線狀況：網站的排程停了' );

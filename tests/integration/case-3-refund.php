@@ -71,7 +71,14 @@ $row  = YSRefunds::all( fresh( $order ) )[ $id ];
 $rows = YSPaynowMock::get( 'refunds' );
 $rows[ $row['uuid'] ]['status'] = 'success';
 YSPaynowMock::set( 'refunds', $rows );
-YSRefunds::follow_up( $order->get_id(), $id, 0 );
+$next = other_plugin_breaks(
+	function () use ( $order, $id ) {
+		return tick( YSRefunds::HOOK, $order, $id );
+	},
+	'woocommerce_before_order_object_save'
+);
+same( '查到一半網站當掉：下一次照樣查', array( 0, 'failed', 1 ), array( $next[0], $next[2], on_plan( YSRefunds::HOOK, array( $order->get_id(), $id, 1 ) ) ) );
+tick( YSRefunds::HOOK, $order, $id );
 same( '追到完成', array( array( 'done' ), 1 ), array( $records( $order ), notes( $order, '已完成退款 NT$1,250' ) ) );
 
 title( '站內付：退款編號剛好全是數字' );
