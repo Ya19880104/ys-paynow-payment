@@ -615,11 +615,11 @@ $waiting = function () {
 };
 YSPaynowMock::set( 'refund_status', 'processing' );
 $order  = $paid_onsite();
-$before = $waiting();
+$hooked = $waiting();
 add_filter( 'pre_as_schedule_single_action', $fail );
 $refund( $order, '500' );
 remove_filter( 'pre_as_schedule_single_action', $fail );
-same( '排程時出錯，也會在請求結束前確認', array( array( 'processing' ), 1 ), array( $records( $order ), $waiting() - $before ) );
+same( '排程時出錯，也會在請求結束前確認', array( array( 'processing' ), 1 ), array( $records( $order ), $waiting() - $hooked ) );
 
 title( '之前版本留下的退款紀錄，沒有記代碼' );
 $order = $paid_onsite();
