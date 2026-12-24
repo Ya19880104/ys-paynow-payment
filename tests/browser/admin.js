@@ -150,7 +150,15 @@ const cases = {
 		const asked = await refund(c, 1250);
 		c.same('沒有帳戶不能退，說明原因', true, asked.some((t) => t.includes('退款帳戶') || t.includes('銀行')));
 		await edit(c, o.id);
-		// 填錯
+		// 填錯。WooCommerce 的提示全站共用：重新載入之前，別人剛好打開後台，提示就被他看掉了
+		await p.fill('[name="ys_paynow_bank[bank]"]', '7');
+		const form = await box(c).evaluate((el) => ({ url: el.closest('form').getAttribute('action') || '', body: new URLSearchParams(new FormData(el.closest('form'))).toString() }));
+		const saved = await c.ctx.request.post(new URL(form.url, p.url()).href, { data: form.body, headers: { 'content-type': 'application/x-www-form-urlencoded' }, maxRedirects: 0 });
+		const other = await (await c.ctx.request.get(ADMIN + 'index.php')).text();
+		await p.goto(new URL(saved.headers().location, BASE).href, { waitUntil: 'load' });
+		c.same('提示被別人看掉，PayNow 區塊裡還是有原因', [302, true, true], [saved.status(), other.includes('銀行代碼要 3 碼'), (await box(c).innerText()).includes('銀行代碼要 3 碼')]);
+		await box(c).screenshot({ path: shotFile('box-bank-wrong') });
+		await edit(c, o.id);
 		await p.fill('[name="ys_paynow_bank[bank]"]', '7');
 		await p.fill('[name="ys_paynow_bank[branch]"]', '0015');
 		await p.fill('[name="ys_paynow_bank[account]"]', '123456789012');
@@ -158,14 +166,14 @@ const cases = {
 		await p.waitForLoadState('load');
 		await box(c).waitFor();
 		await c.shot('order-bank-wrong');
-		c.same('銀行代碼不對，說明原因', true, (await p.locator('body').innerText()).includes('銀行代碼要 3 碼'));
+		c.same('銀行代碼不對，說明原因', true, (await box(c).innerText()).includes('銀行代碼要 3 碼'));
 		await p.fill('[name="ys_paynow_bank[bank]"]', '007');
 		await p.fill('[name="ys_paynow_bank[branch]"]', '0015');
 		await p.fill('[name="ys_paynow_bank[account]"]', '123456789012');
 		await p.locator('#woocommerce-order-actions button.save_order').click();
 		await p.waitForLoadState('load');
 		await box(c).waitFor();
-		c.same('帳戶存好了', '123456789012', await p.inputValue('[name="ys_paynow_bank[account]"]'));
+		c.same('帳戶存好了，不再說沒有儲存', ['123456789012', false], [await p.inputValue('[name="ys_paynow_bank[account]"]'), (await box(c).innerText()).includes('沒有儲存')]);
 		await refund(c, 1250);
 		await edit(c, o.id);
 		await box(c).screenshot({ path: shotFile('box-atm-refunded') });

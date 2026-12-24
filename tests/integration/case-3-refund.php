@@ -448,6 +448,14 @@ same( '退款', true, $refund( $order, '1250' ) );
 $sent = YSPaynowMock::last( 'refund' );
 same( '帳戶', array( '007', '0123', '12345678901' ), array( $sent['bankCode'], $sent['bankBranchCode'], $sent['bankAccount'] ) );
 same( '用完就刪', '', fresh( $order )->get_meta( YSOrderMeta::REFUND_BANK ) );
+$order   = make_order( 'ys_paynow_atm' );
+$attempt = send_onsite( $order );
+YSPaynowMock::succeed( $attempt['intent'], array(), array( 'lastFourDigitsOfCard' => '' ) );
+step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
+same( '填錯：WooCommerce 的提示和 PayNow 區塊都說明原因', array( true, true, true ), save_bank( $order, array( 'bank' => '7', 'branch' => '0015', 'account' => '123456789012' ), '銀行代碼要 3 碼' ) );
+same( '沒有存', '', fresh( $order )->get_meta( YSOrderMeta::REFUND_BANK ) );
+same( '填對：不再說沒有儲存', array( false, false, false ), save_bank( $order, array( 'bank' => '007', 'branch' => '0015', 'account' => '1234-5678-9012' ), '沒有儲存' ) );
+same( '存好了', array( 'bank' => '007', 'branch' => '0015', 'account' => '123456789012' ), fresh( $order )->get_meta( YSOrderMeta::REFUND_BANK ) );
 
 title( '跳轉付款退款' );
 $paid_redirect = function ( $total = 1250 ) use ( $gateways ) {

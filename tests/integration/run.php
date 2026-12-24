@@ -8,6 +8,7 @@
  * @package yangsheep\paynow\payment
  */
 
+use yangsheep\paynow\payment\admin\YSOrderMetaBox;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\handlers\YSOnsiteEndpoints;
 use yangsheep\paynow\payment\handlers\YSRedirectEndpoints;
@@ -179,6 +180,29 @@ function hold_lock( $order ) {
 	$other = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
 	same( '別人先拿到鎖', '1', $other->get_var( $other->prepare( 'SELECT GET_LOCK(%s, 1)', $name->invoke( null, $order->get_id() ) ) ) );
 	return $other;
+}
+/**
+ * 店家在訂單頁填退款帳戶後按「更新」
+ *
+ * @return array 這段文字出現在：WooCommerce 的提示、重新載入後的 PayNow 區塊（新版、舊版訂單頁各一次）
+ */
+function save_bank( $order, array $bank, $text ) {
+	require_once WC_ABSPATH . 'includes/admin/class-wc-admin-meta-boxes.php';
+	$_POST['ys_paynow_bank'] = $bank;
+	YSOrderMetaBox::save_bank( $order->get_id() );
+	unset( $_POST['ys_paynow_bank'] );
+	$seen                                 = array( false !== strpos( implode( '', WC_Admin_Meta_Boxes::$meta_box_errors ), $text ) );
+	WC_Admin_Meta_Boxes::$meta_box_errors = array(); // 不清掉的話，程式結束時會存起來，顯示給下一個打開後台的人
+	foreach ( array( 'woocommerce_redirect_order_location', 'redirect_post_location' ) as $hook ) {
+		$url = apply_filters( $hook, 'https://example.com/?post=1', $order->get_id(), $order );
+		remove_all_filters( $hook );
+		parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $_GET );
+		ob_start();
+		YSOrderMetaBox::render( fresh( $order ) );
+		$seen[] = false !== strpos( ob_get_clean(), $text );
+	}
+	$_GET = array();
+	return $seen;
 }
 /** 執行期間，內容符合的寫入都會被資料庫拒絕 */
 function broken_db( $pattern, callable $run ) {

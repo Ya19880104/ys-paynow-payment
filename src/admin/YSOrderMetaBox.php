@@ -110,7 +110,7 @@ final class YSOrderMetaBox {
 		}
 		$is_empty = '' === implode( '', $bank );
 		if ( ! $is_empty && ( 3 !== strlen( $bank['bank'] ) || 4 !== strlen( $bank['branch'] ) || strlen( $bank['account'] ) < 8 || strlen( $bank['account'] ) > 16 ) ) {
-			\WC_Admin_Meta_Boxes::add_error( __( 'PayNow 退款帳戶沒有儲存：銀行代碼要 3 碼、分行代碼要 4 碼、帳號要 8 到 16 碼。', 'ys-paynow-payment' ) );
+			self::bank_not_saved( 'bank' );
 			return;
 		}
 
@@ -127,7 +127,7 @@ final class YSOrderMetaBox {
 				}
 			);
 		} catch ( YSLockBusyException $e ) {
-			\WC_Admin_Meta_Boxes::add_error( __( 'PayNow 退款帳戶沒有儲存：這張訂單正在處理付款，請稍後再存一次。', 'ys-paynow-payment' ) );
+			self::bank_not_saved( 'bank_busy' );
 		}
 	}
 
@@ -332,6 +332,10 @@ final class YSOrderMetaBox {
 
 		echo '<h4>' . esc_html__( '客人的退款帳戶', 'ys-paynow-payment' ) . '</h4>';
 		echo '<p class="description">' . esc_html__( '這種付款要退到銀行帳戶。填好後先按「更新」儲存訂單，再按退款；PayNow 收下退款後，帳號會自動清除。', 'ys-paynow-payment' ) . '</p>';
+		$why = self::bank_texts()[ self::told() ] ?? '';
+		if ( '' !== $why ) {
+			echo '<p class="ys-paynow-alert">' . esc_html( $why ) . '</p>';
+		}
 		foreach ( $fields as $name => $field ) {
 			printf(
 				'<p><label>%1$s<input type="text" inputmode="numeric" autocomplete="off" name="ys_paynow_bank[%2$s]" maxlength="%3$d" value="%4$s" /></label></p>',
@@ -349,11 +353,39 @@ final class YSOrderMetaBox {
 	|----------------------------------------------------------------------
 	*/
 
+	/** 重新載入訂單頁時，網址帶著要說明的事 */
+	private static function told(): string {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 只決定顯示哪一句話。
+		return isset( $_GET['ys_paynow_checked'] ) ? sanitize_key( $_GET['ys_paynow_checked'] ) : '';
+	}
+
+	/** 退款帳戶沒有儲存的原因 */
+	private static function bank_texts(): array {
+		return array(
+			'bank'      => __( 'PayNow 退款帳戶沒有儲存：銀行代碼要 3 碼、分行代碼要 4 碼、帳號要 8 到 16 碼。', 'ys-paynow-payment' ),
+			'bank_busy' => __( 'PayNow 退款帳戶沒有儲存：這張訂單正在處理付款，請稍後再存一次。', 'ys-paynow-payment' ),
+		);
+	}
+
+	/**
+	 * 說明退款帳戶為什麼沒有儲存
+	 *
+	 * WooCommerce 的提示是全站共用的，別人這時打開後台就會先被他看掉，所以區塊裡也說明一次。
+	 *
+	 * @param string $why bank_texts() 的代碼。
+	 */
+	private static function bank_not_saved( string $why ) {
+		\WC_Admin_Meta_Boxes::add_error( self::bank_texts()[ $why ] );
+		$mark = function ( $url ) use ( $why ) {
+			return add_query_arg( 'ys_paynow_checked', $why, $url );
+		};
+		add_filter( 'woocommerce_redirect_order_location', $mark );
+		add_filter( 'redirect_post_location', $mark );
+	}
+
 	/** 剛才按「向 PayNow 查詢」的結果 */
 	private static function checked_text(): string {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 只決定顯示哪一句話。
-		$outcome = isset( $_GET['ys_paynow_checked'] ) ? sanitize_key( $_GET['ys_paynow_checked'] ) : '';
-		$texts   = array(
+		$texts = array(
 			'none'                       => __( '已查詢，沒有需要更新的資料。', 'ys-paynow-payment' ),
 			'refund'                     => __( '已查詢，退款進度已更新。', 'ys-paynow-payment' ),
 			YSPaymentApplier::PAID       => __( '已查詢：付款成功。', 'ys-paynow-payment' ),
@@ -366,7 +398,7 @@ final class YSOrderMetaBox {
 			YSPaymentApplier::EXPIRED    => __( '已查詢：繳費期限已過，沒有付款。', 'ys-paynow-payment' ),
 			YSPaymentApplier::UNKNOWN    => __( 'PayNow 沒有給出明確的結果，請稍後再查一次。', 'ys-paynow-payment' ),
 		);
-		return $texts[ $outcome ] ?? '';
+		return $texts[ self::told() ] ?? '';
 	}
 
 	/**
