@@ -306,6 +306,24 @@ same( '客人沒有做完：晚點扣款成功', array( 'processing', $count + 1
 YSSubscriptions::charge_later( $renewal->get_id() );
 same( '已經付清就不再扣', $count + 1, YSPaynowMock::count( 'charge' ) );
 
+title( '續扣時才查到，客人先前自己取過虛擬帳號' );
+$renewal = $renew( $subscription );
+$renewal->set_payment_method( $gateways['ys_paynow_atm'] );
+$renewal->save();
+$attempt = send_onsite( $renewal );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'pending_review', 'payment' => array( 'status' => 'Pending', 'amount' => 300, 'meta' => array( 'atmInfo' => array( 'bankCode' => '007', 'virtualAccountNo' => '96123456789012', 'expiredAt' => gmdate( 'Y-m-d\TH:i:s\Z', time() + 3 * DAY_IN_SECONDS ) ) ) ) ) );
+$renewal = fresh( $renewal );
+$renewal->set_payment_method( $gateway );
+$renewal->save();
+$count = YSPaynowMock::count( 'charge' );
+$was   = $status( $subscription );
+$charge( $renewal );
+same( '不扣款，等客人繳費', array( $count, 'on-hold', 'ys_paynow_atm' ), array( YSPaynowMock::count( 'charge' ), fresh( $renewal )->get_status(), fresh( $renewal )->get_payment_method() ) );
+YSPaynowMock::intent( $attempt['intent'], array( 'payment' => array( 'status' => 'Expired' ) ) );
+YSRecheck::run( $renewal->get_id(), $attempt['key'] );
+$saved = wcs_get_subscription( $subscription->get_id() );
+same( '過期沒有繳：只取消這一期的訂單，訂閱照舊自動扣款', array( 'cancelled', $was, 'ys_paynow_credit_subscription', false ), array( fresh( $renewal )->get_status(), $saved->get_status(), $saved->get_payment_method(), $saved->is_manual() ) );
+
 title( '建立扣款的同時客人按了付款' );
 $renewal = $renew( $subscription );
 $ready   = step( 'prepare', $renewal );
