@@ -21,6 +21,7 @@ defined( 'ABSPATH' ) || exit;
 
 require_once __DIR__ . '/erase.php';
 
+use yangsheep\paynow\payment\handlers\YSOnsiteEndpoints;
 use yangsheep\paynow\payment\handlers\YSRefunds;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSOrderLock;
@@ -251,6 +252,7 @@ add_action(
 					'review'   => (string) $order->get_meta( YSOrderMeta::REVIEW ),
 					'user'     => $order->get_customer_id(),
 					'number'   => (string) $order->get_order_number(),
+					'back'     => YSOnsiteEndpoints::back_url( YSAttempts::latest( $order )['key'] ?? '' ),
 					'saveCard' => (string) $order->get_meta( YSOrderMeta::SAVE_CARD ),
 					'subs'     => function_exists( 'wcs_get_subscriptions_for_order' ) ? array_values(
 						array_map(

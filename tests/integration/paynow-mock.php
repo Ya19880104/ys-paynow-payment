@@ -250,7 +250,12 @@ final class YSPaynowMock {
 			return array( 'headers' => array(), 'body' => '<html>502 Bad Gateway</html>', 'response' => array( 'code' => 502, 'message' => '' ), 'cookies' => array(), 'filename' => null );
 		}
 		$keys = array_merge( array( self::PRIVATE_KEY ), self::get( 'more_keys', array() ) );
-		if ( ! in_array( str_replace( 'Bearer ', '', $args['headers']['Authorization'] ?? '' ), $keys, true ) ) {
+		$key  = str_replace( 'Bearer ', '', $args['headers']['Authorization'] ?? '' );
+		$http = self::get( 'key_answers', array() )[ $key ] ?? 0;
+		if ( $http ) {
+			return self::reply( $http, array( 'status' => $http, 'message' => '', 'result' => new stdClass() ) );
+		}
+		if ( ! in_array( $key, $keys, true ) ) {
 			return self::reply( 401, array( 'status' => 401, 'type' => 'unauthorized', 'message' => 'Unauthorized.', 'result' => new stdClass(), 'requestId' => 'mock' ) );
 		}
 		if ( is_array( $rule ) && isset( $rule['http'] ) ) {
@@ -303,7 +308,7 @@ final class YSPaynowMock {
 
 			case 'refund':
 				$uuid = 'rf_' . bin2hex( random_bytes( 6 ) );
-				$row  = array( 'uuid' => $uuid, 'paymentIntentId' => $m[1], 'amount' => $body['amount'], 'status' => self::get( 'refund_status', 'success' ) );
+				$row  = array( 'uuid' => $uuid, 'paymentIntentId' => $m[1], 'amount' => $body['amount'], 'status' => self::get( 'refund_status', 'success' ), 'rejectReason' => self::get( 'refund_reason', '' ) );
 				$all  = self::get( 'refunds', array() );
 				$all[ $uuid ] = $row;
 				self::set( 'refunds', $all );

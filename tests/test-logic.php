@@ -60,14 +60,25 @@ same( '退款被拒', Refunds::REFUSED, Refunds::state_of( $answer( 'rejected' )
 same( '沒有回應不能當成失敗', Refunds::SENT, Refunds::state_of( $answer( 'unknown' ) ) );
 same( '沒有狀態不能當成失敗', Refunds::SENT, Refunds::state_of( $answer( 'ok' ) ) );
 same( '看不懂的狀態不能當成失敗', Refunds::SENT, Refunds::state_of( $answer( 'ok', array( 'status' => array() ) ) ) );
+// 官方把這三種也列在退款的錯誤代碼裡。
+$coded = function ( $code ) use ( $answer ) {
+	return Refunds::state_of( $answer( 'ok', array( 'status' => 'rejected', 'rejectReason' => '退款失敗：' . $code ) ) );
+};
+same( '整筆取消：錢會退', Refunds::PROCESSING, $coded( 'R017' ) );
+same( '要多等幾天：錢會退', Refunds::PROCESSING, $coded( 'R037' ) );
+same( 'PayNow 系統出錯：不知道', Refunds::SENT, $coded( 'R000' ) );
+same( '其他代碼：沒有退', Refunds::REFUSED, $coded( 'R018' ) );
 
 // 退款回應（跳轉付款）。
 $read = function ( $text ) {
 	$parsed = Api::parse_refund( $text );
 	return array( $parsed['outcome'], $parsed['message'], Refunds::state_of( $parsed ) );
 };
-same( '收下退款', array( 'ok', '', Refunds::PROCESSING ), $read( 'S_退款成功,ABCDEF' ) );
+same( '收下退款', array( 'ok', '退款成功', Refunds::PROCESSING ), $read( 'S_退款成功,ABCDEF' ) );
+same( '收下退款（只有檢查碼）', array( 'ok', '', Refunds::PROCESSING ), $read( 'S_,ABCDEF' ) );
 same( '拒絕退款', array( 'rejected', 'R011 當日不可退款', Refunds::REFUSED ), $read( 'F_R011 當日不可退款' ) );
+same( '要多等幾天的退款', array( 'rejected', 'R037此為已撥款超過180天交易', Refunds::PROCESSING ), $read( 'F_R037此為已撥款超過180天交易' ) );
+same( 'PayNow 系統出錯', array( 'rejected', 'R000', Refunds::SENT ), $read( 'F_R000' ) );
 same( '送出後沒有回應', array( 'unknown', '', Refunds::SENT ), $read( '' ) );
 same( '回應是錯誤頁', array( 'unknown', '', Refunds::SENT ), $read( '<html>502</html>' ) );
 same( '沒有送出', Refunds::REFUSED, Refunds::state_of( Api::parse_refund( null ) ) );

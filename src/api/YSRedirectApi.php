@@ -199,11 +199,11 @@ final class YSRedirectApi {
 		if ( null === $text ) {
 			$outcome = 'rejected';
 			$message = __( '連不到 PayNow，退款沒有送出，請稍後再試。', 'ys-paynow-payment' );
-		} elseif ( 0 === strpos( $text, 'S_' ) ) {
-			$outcome = 'ok';
-		} elseif ( 0 === strpos( $text, 'F_' ) ) {
-			$outcome = 'rejected';
-			$message = mb_substr( sanitize_text_field( substr( $text, 2 ) ), 0, 120 );
+		} elseif ( preg_match( '/^([SF])_(.*)$/s', $text, $match ) ) {
+			$outcome = 'S' === $match[1] ? 'ok' : 'rejected';
+			// 成功時最後面接著檢查碼，不留。
+			$words   = 'S' === $match[1] ? preg_replace( '/,[^,]*$/', '', $match[2] ) : $match[2];
+			$message = mb_substr( sanitize_text_field( $words ), 0, 120 );
 		}
 		return array(
 			'outcome' => $outcome,

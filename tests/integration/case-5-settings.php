@@ -51,6 +51,15 @@ same( '連不到 PayNow：不存，請再存一次', array( 'not_checked', YSPay
 same( '連不到時，沒改鑰匙仍可儲存', 'saved', $save() );
 YSPaynowMock::set( 'rules', array() );
 
+title( '公鑰：PayNow 不是用 401 拒絕' );
+YSPaynowMock::set( 'key_answers', array( 'new_public' => 400 ) );
+same( '同一個環境的私鑰可以用：貼的就不是私鑰，儲存', array( 'saved', 'new_public' ), array( $save( array( 'sandbox_public_key' => 'new_public' ) ), YSOptions::public_key() ) );
+YSPaynowMock::set( 'key_answers', array( 'other_private' => 403, YSPaynowMock::PRIVATE_KEY => 403 ) );
+same( '私鑰也不能查：分不出貼的是哪一種，不存', array( 'not_sure', 'new_public' ), array( $save( array( 'sandbox_public_key' => 'other_private' ) ), YSOptions::public_key() ) );
+YSPaynowMock::set( 'key_answers', array( 'other_private' => 403 ) );
+same( '那個環境還沒有私鑰：不存', array( 'not_sure', '' ), array( $save( array( 'production_public_key' => 'other_private' ) ), YSOptions::public_key( 'production' ) ) );
+YSPaynowMock::set( 'key_answers', array() );
+
 title( '付款方式開關' );
 $save();
 same( '表單沒有列出的不動', array( 'yes', 'yes' ), array( $is_on( 'ys_paynow_credit' ), $is_on( 'paynow-credit' ) ) );

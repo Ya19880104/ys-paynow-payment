@@ -117,6 +117,14 @@ def back(s):
     s.ajax('check', o, attempt=r['attempt'])
     code, head, _ = s.call('/wc-api/ys_paynow_payment_return?pay=%s&code=%s' % (r['attempt'], '0' * 32), headers=BROWSER)
     s.same('回跳代碼不對', (303, False), (code, 'order' in head.get('location', '')))
+    # 銀行驗證完帶顧客回來，官方沒有寫用 GET 還是 POST
+    for name, data in (('GET', None), ('POST', {'status': 'success', 'message': '驗證成功'})):
+        p = s.tool('order', method='ys_paynow_credit')
+        paid = s.ajax('prepare', p)
+        s.ajax('check', p, attempt=paid['attempt'])
+        s.tool('intent', id=paid['secret'][:-7], change='"success"')
+        code, head, _ = s.call(s.look(p)['back'], data=data, headers=BROWSER)
+        s.same(f'用 {name} 回來：到感謝頁', (303, True, 'processing'), (code, 'order-received' in head.get('location', ''), s.look(p)['status']))
     code, head, text = s.call(o['pay'], headers=BROWSER)
     s.same('打開付款頁', 200, code)
     s.same('付款頁不快取、不給嵌入', (True, True), ('no-store' in head.get('cache-control', '') or 'no-cache' in head.get('cache-control', ''), bool(head.get('x-frame-options') or 'frame-ancestors' in head.get('content-security-policy', ''))))

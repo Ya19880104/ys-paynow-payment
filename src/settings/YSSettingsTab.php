@@ -163,6 +163,7 @@ final class YSSettingsTab {
 
 	/**
 	 * 儲存公鑰。公鑰會送到顧客的瀏覽器，所以先確認貼的不是私鑰：和存過的私鑰相同，或 PayNow 把它當私鑰收下，都不存。
+	 * 只有 401 明確代表「不是私鑰」；其他拒絕也可能是帳號還不能查，要同一個環境的私鑰查得到才算數。
 	 *
 	 * @param string $env   環境。
 	 * @param string $value 新的公鑰。
@@ -182,6 +183,9 @@ final class YSSettingsTab {
 			}
 			if ( 'unknown' === $answer['outcome'] || 429 === $answer['http'] ) {
 				return 'not_checked';
+			}
+			if ( 401 !== $answer['http'] && 'ok' !== ( new YSPaynowApi( $env ) )->list_refunds( 1, 1 )['outcome'] ) {
+				return 'not_sure';
 			}
 		}
 		YSOptions::set( $env . '_public_key', $value );
@@ -255,6 +259,7 @@ final class YSSettingsTab {
 			'bad_key'  => array( 'error', __( '設定已儲存，但 PayNow 不接受這組私鑰，站內付還不能使用。請確認環境（測試或正式）對不對、公鑰和私鑰有沒有貼反。', 'ys-paynow-payment' ) ),
 			'same_key' => array( 'error', __( '貼在公鑰欄位的是私鑰，所以公鑰沒有儲存（其他設定已儲存）。公鑰會送到顧客的瀏覽器，私鑰不能外流，請重新貼上公鑰。', 'ys-paynow-payment' ) ),
 			'not_checked' => array( 'error', __( '公鑰沒有儲存（其他設定已儲存）：目前連不到 PayNow，無法確認貼的不是私鑰。請過幾分鐘再儲存一次。', 'ys-paynow-payment' ) ),
+			'not_sure' => array( 'error', __( '公鑰沒有儲存（其他設定已儲存）：PayNow 沒有明確說貼的是不是私鑰，要等它接受同一個環境的私鑰才能確認。請確認私鑰有填、測試和正式沒有弄反，再把公鑰貼上儲存一次。', 'ys-paynow-payment' ) ),
 			'taken'    => array( 'success', __( '已由 YS PayNow Payment 接手，舊的 PayNow 金流已停用。PayNow 後台的網址不用改。', 'ys-paynow-payment' ) ),
 			'manual'   => array( 'warning', __( '設定已經帶入，但找不到舊外掛的檔案，請到「外掛」頁自己停用舊的 PayNow 金流外掛。', 'ys-paynow-payment' ) ),
 			'migrated' => array( 'success', __( '已重新帶入舊外掛的設定。', 'ys-paynow-payment' ) ),
