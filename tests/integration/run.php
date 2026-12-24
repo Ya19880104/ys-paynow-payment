@@ -255,6 +255,19 @@ function on_plan( $hook, array $args ) {
 		)
 	);
 }
+/** 時間到了：執行這次付款排好的下一次查詢。回傳第幾次、原本排的時間；沒有排就回 null */
+function tick( $hook, $order, $key ) {
+	foreach ( range( 0, 12 ) as $n ) {
+		$args = array( $order->get_id(), $key, $n );
+		$time = as_next_scheduled_action( $hook, $args, YSRecheck::GROUP );
+		if ( $time ) {
+			as_unschedule_all_actions( $hook, $args, YSRecheck::GROUP );
+			do_action_ref_array( $hook, $args );
+			return array( $n, $time );
+		}
+	}
+	return null;
+}
 
 try {
 	$only = getenv( 'YS_PNP_ONLY' );
@@ -284,8 +297,9 @@ try {
 			continue;
 		}
 		foreach ( YSAttempts::all( $order ) as $key => $attempt ) {
-			foreach ( range( 0, 5 ) as $n ) {
+			foreach ( range( 0, 12 ) as $n ) {
 				as_unschedule_all_actions( YSRecheck::HOOK, array( $id, (string) $key, $n ), YSRecheck::GROUP );
+				as_unschedule_all_actions( YSRecheck::CLAIM, array( $id, (string) $key, $n ), YSRecheck::GROUP );
 			}
 		}
 		foreach ( array_keys( YSRefunds::all( $order ) ) as $key ) {

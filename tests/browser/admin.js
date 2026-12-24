@@ -55,6 +55,7 @@ const cases = {
 			await p.screenshot({ path: shotFile('set-' + tab), fullPage: true, animations: 'disabled' });
 			const full = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 			c.same(tab + '：沒有左右捲動', true, full <= 0);
+			if (tab === 'confirm') c.same('付款確認：看得到連線狀況', true, await p.locator('h2', { hasText: '連線狀況' }).isVisible());
 		}
 		// 切換分頁不用重新載入
 		await p.locator('.ys-paynow-tabs [data-tab=onsite]').click();
@@ -303,6 +304,7 @@ async function takeOver(c, kind, { stop = false, gone = false } = {}) {
 		c.same(how + '：接手後是測試環境，外掛頁有提醒', 1, await p.locator('.notice', { hasText: SANDBOX_TEXT }).count());
 		await c.shot('legacy-sandbox-' + kind);
 	};
+	const noticeRow = () => p.locator('#ys-tab-confirm th', { hasText: '跳轉付款的通知' }).count();
 	const empty = {};
 	for (const name of ['redirect_web_no', 'redirect_password', 'redirect_testmode', 'redirect_enabled', 'debug_log', 'migrated_at', 'migrated_copy']) empty['ys_paynow_payment_' + name] = '';
 	await c.tool('set', { name: 'override', value: JSON.stringify(empty) });
@@ -321,6 +323,7 @@ async function takeOver(c, kind, { stop = false, gone = false } = {}) {
 	await p.goto(PAGE + 'legacy', { waitUntil: 'domcontentloaded' });
 	await png('legacy-before');
 	c.same('說明目前狀態', true, (await p.locator('#ys-tab-legacy').innerText()).includes('還在運作'));
+	c.same('連線狀況：跳轉的通知由舊外掛接收，不列', 0, await noticeRow());
 
 	// 帶入之後店家又改了舊外掛的商家代號，才按接手（跳轉付款的開關先關著）
 	await old(mark + 'b');
@@ -366,6 +369,7 @@ async function takeOver(c, kind, { stop = false, gone = false } = {}) {
 	await p.waitForURL('**ys_message**');
 	await p.goto(PAGE + 'redirect', { waitUntil: 'domcontentloaded' });
 	c.same('付款方式由新外掛接手，用舊外掛現在的商家代號，跳轉付款打開', [1, 'B123456789', true], [await p.locator('#gateway-paynow-credit').count(), await p.inputValue('#redirect_web_no'), await p.isChecked('#redirect_enabled')]);
+	c.same('連線狀況：接手後列出跳轉的通知', 1, await noticeRow());
 	await p.goto(ADMIN + 'plugins.php', { waitUntil: 'domcontentloaded' });
 	c.same('提醒不再出現', 0, await button.count());
 

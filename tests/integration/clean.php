@@ -60,7 +60,7 @@ $other = $wpdb->get_col( "SELECT user_login FROM {$p}users WHERE user_registered
 $say( '同時期別人建的會員（不動）', count( $other ) );
 
 // 選項、排程、頁面
-$options = $wpdb->get_col( "SELECT option_name FROM {$p}options WHERE option_name LIKE 'ys\_pnp\_mock%' OR option_name='ys_paynow_payment_paused_actions'" );
+$options = $wpdb->get_col( "SELECT option_name FROM {$p}options WHERE option_name LIKE 'ys\_pnp\_mock%' OR option_name='ys_paynow_payment_paused_actions' OR option_name LIKE 'ys\_paynow\_payment\_last\_%'" );
 $say( '選項', count( $options ) );
 $group   = (int) $wpdb->get_var( "SELECT group_id FROM {$p}actionscheduler_groups WHERE slug='ys-paynow-payment'" );
 $actions = $group ? $wpdb->get_col( "SELECT action_id FROM {$p}actionscheduler_actions WHERE group_id=$group" ) : array();
@@ -197,6 +197,6 @@ if ( $wpdb->get_var( "SHOW TABLES LIKE '{$p}wcs_payment_retries'" ) ) {
 	$say( '測試訂單的扣款重試紀錄', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wcs_payment_retries WHERE order_id IN ($list)" ) );
 }
 $say( '剩下的會員', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}users WHERE user_login LIKE 'pnptest%' OR user_email $mail" ) );
-$say( '剩下的選項', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}options WHERE option_name LIKE 'ys\_pnp\_%'" ) );
+$say( '剩下的選項', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}options WHERE option_name LIKE 'ys\_pnp\_%' OR option_name LIKE 'ys\_paynow\_payment\_last\_%'" ) );
 $say( '剩下的排程', $group ? (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}actionscheduler_actions WHERE group_id=$group" ) : 0 );
 $say( '商品銷量', $product() );

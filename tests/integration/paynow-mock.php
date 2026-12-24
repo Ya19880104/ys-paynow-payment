@@ -95,6 +95,9 @@ final class YSPaynowMock {
 			'ys_paynow_payment_migrated_at'         => '1766500000',
 			'ys_paynow_payment_migrated_copy'       => '',
 		);
+		foreach ( array( 'onsite_notice', 'onsite_refused', 'onsite_found', 'redirect_notice', 'redirect_refused', 'redirect_found', 'recheck' ) as $name ) {
+			$settings[ 'ys_paynow_payment_last_' . $name ] = 0;
+		}
 		foreach ( array( 'credit' => array( 'save_card' => 'yes' ), 'credit_subscription' => array(), 'installment' => array( 'periods' => array( '3', '6' ), 'min_total' => '0' ), 'atm' => array( 'expire_days' => '3' ), 'cvs' => array( 'expire_days' => '3' ), 'linepay' => array( 'channel_id' => '1234567890' ), 'applepay' => array( 'merchant_identifier' => 'merchant.test.mock', 'domain_file' => 'APPLE-DOMAIN-FILE-TEST' ) ) as $id => $more ) {
 			$settings[ 'woocommerce_ys_paynow_' . $id . '_settings' ] = $on + $more;
 		}

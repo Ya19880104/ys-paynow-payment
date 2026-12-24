@@ -9,6 +9,7 @@ namespace yangsheep\paynow\payment\settings;
 
 use yangsheep\paynow\payment\admin\YSToolbox;
 use yangsheep\paynow\payment\api\YSPaynowApi;
+use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\gateways\YSOnsiteGateway;
 use yangsheep\paynow\payment\gateways\YSRedirectGateway;
 use yangsheep\paynow\payment\handlers\YSRedirectEndpoints;
@@ -18,6 +19,7 @@ use yangsheep\paynow\payment\utils\YSDates;
 use yangsheep\paynow\payment\utils\YSLogger;
 use yangsheep\paynow\payment\utils\YSOptions;
 use yangsheep\paynow\payment\utils\YSOrderMeta;
+use yangsheep\paynow\payment\utils\YSSignals;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -372,6 +374,8 @@ final class YSSettingsTab {
 		$this->note( __( '站內付不用設定：每次付款時會自動告訴 PayNow 要通知哪裡。', 'ys-paynow-payment' ) );
 		$this->close();
 
+		$this->connection();
+
 		$orders = wc_get_orders(
 			array(
 				'limit'        => 20,
@@ -399,6 +403,50 @@ final class YSSettingsTab {
 				)
 			);
 		}
+		$this->close();
+	}
+
+	/** 通知與自動查詢最近的情形；付款沒有入帳時，從這裡看得出是哪一段出問題 */
+	private function connection() {
+		$routes = array();
+		if ( YSOptions::onsite_ready() ) {
+			/* translators: %s: time */
+			$routes[ YSAttempts::ONSITE ] = array( __( '站內付的通知', 'ys-paynow-payment' ), __( '%s 收到簽章不對的通知，沒有處理。如果在 PayNow 換過私鑰，請到「站內付」分頁重新貼上。', 'ys-paynow-payment' ) );
+		}
+		if ( YSOptions::redirect_ready() && ! YSLegacyMigration::old_plugin_active() ) {
+			/* translators: %s: time */
+			$routes[ YSAttempts::REDIRECT ] = array( __( '跳轉付款的通知', 'ys-paynow-payment' ), __( '%s 收到檢查碼不對的結果，沒有處理。如果在 PayNow 改過交易密碼，請到「跳轉付款頁」分頁重新填寫。', 'ys-paynow-payment' ) );
+		}
+		if ( ! $routes ) {
+			return;
+		}
+
+		$this->open( __( '連線狀況', 'ys-paynow-payment' ), __( '沒有收到通知時，外掛會自己向 PayNow 查詢', 'ys-paynow-payment' ) );
+		foreach ( $routes as $route => $texts ) {
+			$notice  = YSSignals::last( YSSignals::NOTICE, $route );
+			$refused = YSSignals::last( YSSignals::REFUSED, $route );
+			$found   = YSSignals::last( YSSignals::FOUND, $route );
+			$help    = '';
+			if ( $refused > $notice ) {
+				$help = sprintf( $texts[1], YSDates::text( $refused ) );
+			} elseif ( $found > $notice ) {
+				$help = YSAttempts::REDIRECT === $route
+					/* translators: %s: time */
+					? __( '%s 有一筆付款沒有收到通知，是自動查詢才入帳的。常常這樣的話，請先確認 PayNow 商家專區填的是上面的網址，再請主機商檢查防火牆有沒有擋下 PayNow 的通知。', 'ys-paynow-payment' )
+					/* translators: %s: time */
+					: __( '%s 有一筆付款沒有收到通知，是自動查詢才入帳的。常常這樣的話，請主機商檢查防火牆有沒有擋下 PayNow 的通知。', 'ys-paynow-payment' );
+				$help = sprintf( $help, YSDates::text( $found ) );
+			}
+			/* translators: %s: time */
+			$text = $notice ? sprintf( __( '最近收到：%s', 'ys-paynow-payment' ), YSDates::text( $notice ) ) : __( '還沒有收到過', 'ys-paynow-payment' );
+			$this->row( '', $texts[0], '' !== $help ? $this->badge( $text, 'wait' ) : esc_html( $text ), $help );
+		}
+
+		$checked  = YSSignals::last( YSSignals::CHECKED );
+		$is_stuck = YSRecheck::is_stuck();
+		/* translators: %s: time */
+		$text = $checked ? sprintf( __( '最近執行：%s', 'ys-paynow-payment' ), YSDates::text( $checked ) ) : __( '還沒有執行過', 'ys-paynow-payment' );
+		$this->row( '', __( '自動查詢', 'ys-paynow-payment' ), $is_stuck ? $this->badge( $text, 'wait' ) : esc_html( $text ), $is_stuck ? __( '有查詢過了時間一直沒有執行，網站的排程可能停了。請主機商檢查 WP-Cron。', 'ys-paynow-payment' ) : '' );
 		$this->close();
 	}
 

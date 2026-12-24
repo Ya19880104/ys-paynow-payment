@@ -152,7 +152,12 @@ final class YSPaymentApplier {
 				return self::failed( $order, $attempt, $result, $source );
 
 			case YSPaymentResult::EXPIRED:
-				return self::expired( $order, $attempt );
+				if ( self::has_deadline( $attempt['gateway'] ) ) {
+					return self::expired( $order, $attempt );
+				}
+				// 刷卡、LINE Pay 沒有繳費期限，過期只是沒有付完：可以再付一次，不取消訂單。
+				$result->message = __( '沒有在時間內完成付款', 'ys-paynow-payment' );
+				return self::failed( $order, $attempt, $result, $source );
 
 			case YSPaymentResult::UNPAID:
 				// 送出不久時，顧客可能還在填卡號，過一小時才算沒付。
@@ -429,6 +434,15 @@ final class YSPaymentApplier {
 
 		self::save( $order, $attempt );
 		return self::FAILED;
+	}
+
+	/**
+	 * 是不是先取號、期限內再繳費的付款方式
+	 *
+	 * @param string $gateway 付款方式代號。
+	 */
+	private static function has_deadline( string $gateway ): bool {
+		return in_array( $gateway, array( YSOnsiteGateway::ATM, YSOnsiteGateway::CVS ), true ) || YSRedirectGateway::is_offline( $gateway );
 	}
 
 	/**

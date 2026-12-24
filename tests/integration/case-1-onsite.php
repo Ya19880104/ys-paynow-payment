@@ -141,13 +141,10 @@ same( '說沒有完成就能重新付款', true, step( 'prepare', $order, array(
 
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = $ended( $order );
-age( $order, $attempt['key'], 3600 );
+age( $order, $attempt['key'], DAY_IN_SECONDS );
 $count = YSPaynowMock::count( 'query' );
-YSRecheck::run( $order->get_id(), $attempt['key'], 2 );
-same( '一小時那次照樣查', $count + 1, YSPaynowMock::count( 'query' ) );
-age( $order, $attempt['key'], 3600 );
-YSRecheck::run( $order->get_id(), $attempt['key'], 3 );
-same( '兩小時後不再查，也不寄信', array( $count + 1, 0 ), array( YSPaynowMock::count( 'query' ), mails_about( $order ) ) );
+YSRecheck::run( $order->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
+same( '查滿一天就停，不寫備註也不寄信', array( $count + 1, 0, 0 ), array( YSPaynowMock::count( 'query' ), notes( $order, '24 小時' ), mails_about( $order ) ) );
 
 title( '沿用還沒按過付款的那一筆' );
 $order  = make_order( 'ys_paynow_credit' );
@@ -215,10 +212,10 @@ $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
 YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'processing', 'payment' => array( 'status' => 'Processing' ) ) );
 $mails = mails_about( $order );
-YSRecheck::run( $order->get_id(), $attempt['key'], 4 );
+YSRecheck::run( $order->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
 same( '停在銀行驗證：只寫備註，不寄信', array( 1, $mails ), array( notes( $order, '通常是沒有做完銀行驗證' ), mails_about( $order ) ) );
 YSPaynowMock::set( 'rules', array( 'query' => 'down' ) );
-YSRecheck::run( $order->get_id(), $attempt['key'], 4 );
+YSRecheck::run( $order->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
 same( '問不到：備註加寄信', array( 1, $mails + 1, 'pending' ), array( notes( $order, '還是查不到結果' ), mails_about( $order ), fresh( $order )->get_status() ) );
 YSPaynowMock::set( 'rules', array() );
 

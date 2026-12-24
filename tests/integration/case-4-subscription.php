@@ -155,6 +155,18 @@ YSPaynowMock::set( 'charge', array( 'success' ) );
 $charge( $renewal );
 same( '重試成功', array( 'processing', 'active' ), array( fresh( $renewal )->get_status(), $status( $subscription ) ) );
 
+title( '續扣：結果不明，後來 PayNow 說過期' );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'timeout' ) );
+$charge( $renewal );
+$attempt = attempt( $renewal );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'failed', 'payment' => array( 'status' => 'Expired' ) ) );
+YSRecheck::run( $renewal->get_id(), $attempt['key'], 0 );
+same( '改成失敗，不是取消，才會照訂閱外掛的規則重試', array( 'failed', true ), array( fresh( $renewal )->get_status(), fresh( $renewal )->needs_payment() ) );
+YSPaynowMock::set( 'charge', array( 'success' ) );
+$charge( $renewal );
+same( '重試成功', array( 'processing', 'active' ), array( fresh( $renewal )->get_status(), $status( $subscription ) ) );
+
 title( '續扣：綁定的卡被拒，改用預設卡' );
 $second = new \yangsheep\paynow\payment\customer\YSCardToken();
 $second->set_token( 'card-token-B' );
@@ -230,7 +242,7 @@ YSPaynowMock::set( 'charge', array( 'timeout' ) );
 $charge( $renewal );
 $attempt = attempt( $renewal );
 $mails   = mails_about( $renewal );
-YSRecheck::run( $renewal->get_id(), $attempt['key'], 4 );
+YSRecheck::run( $renewal->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
 same( '寫備註並寄信請店家核對', array( 'on-hold', 1, $mails + 1 ), array( fresh( $renewal )->get_status(), notes( $renewal, '自動扣款送出後 24 小時' ), mails_about( $renewal ) ) );
 age( $renewal, $attempt['key'], DAY_IN_SECONDS + 10 );
 fresh( $renewal )->update_status( 'failed' );

@@ -21,6 +21,7 @@ use yangsheep\paynow\payment\utils\YSDates;
 use yangsheep\paynow\payment\utils\YSLockBusyException;
 use yangsheep\paynow\payment\utils\YSLogger;
 use yangsheep\paynow\payment\utils\YSOptions;
+use yangsheep\paynow\payment\utils\YSSignals;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -76,7 +77,13 @@ final class YSRedirectEndpoints {
 		if ( ! YSRedirectApi::verify( $post, YSOptions::web_no(), YSOptions::trans_password() )
 			|| ( ! empty( $post['WebNo'] ) && strtoupper( $post['WebNo'] ) !== YSOptions::web_no() ) ) {
 			YSLogger::warning( 'PayNow 付款結果的檢查碼不符，沒有處理', array( 'attempt' => $post['OrderNo'] ?? '' ) );
+			if ( ! empty( $post['PassCode'] ) ) {
+				YSSignals::saw( YSSignals::REFUSED, YSAttempts::REDIRECT );
+			}
 			return array( 400, '', null );
+		}
+		if ( self::is_server( $post ) ) {
+			YSSignals::saw( YSSignals::NOTICE, YSAttempts::REDIRECT );
 		}
 
 		$key    = $post['OrderNo'];
@@ -95,6 +102,9 @@ final class YSRedirectEndpoints {
 			YSRecheck::start( $order->get_id(), $key );
 		} catch ( YSLockBusyException $e ) {
 			$outcome = YSPaymentApplier::UNKNOWN;
+		}
+		if ( YSPaymentApplier::UNKNOWN === $outcome && $result->is( YSPaymentResult::PAID ) ) {
+			YSRecheck::claim( $order->get_id(), $key );
 		}
 		return array( 200, $outcome, $order );
 	}

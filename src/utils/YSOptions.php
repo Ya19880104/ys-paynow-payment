@@ -32,11 +32,12 @@ final class YSOptions {
 	/**
 	 * 寫一個設定
 	 *
-	 * @param string $key   不含前綴的名稱。
-	 * @param mixed  $value 值。
+	 * @param string    $key      不含前綴的名稱。
+	 * @param mixed     $value    值。
+	 * @param bool|null $autoload 要不要每一頁都載入；null 由 WordPress 決定。
 	 */
-	public static function set( $key, $value ) {
-		update_option( self::PREFIX . $key, $value );
+	public static function set( $key, $value, $autoload = null ) {
+		update_option( self::PREFIX . $key, $value, $autoload );
 	}
 
 	/**

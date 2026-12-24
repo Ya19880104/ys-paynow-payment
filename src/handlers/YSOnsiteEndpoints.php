@@ -21,6 +21,7 @@ use yangsheep\paynow\payment\utils\YSLogger;
 use yangsheep\paynow\payment\utils\YSOptions;
 use yangsheep\paynow\payment\utils\YSOrderLock;
 use yangsheep\paynow\payment\utils\YSOrderMeta;
+use yangsheep\paynow\payment\utils\YSSignals;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -366,10 +367,26 @@ final class YSOnsiteEndpoints {
 		$raw = (string) file_get_contents( 'php://input', false, null, 0, 65536 );
 		$sig = isset( $_SERVER['HTTP_X_PAYMENT_CENTER_HMAC_SHA256'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_PAYMENT_CENTER_HMAC_SHA256'] ) ) : '';
 
+		list( $code, $text ) = self::handle( $raw, $sig );
+		self::reply( $code, $text );
+	}
+
+	/**
+	 * 核對並處理一則通知；內容只用來找到是哪一筆付款，結果一律向 PayNow 查
+	 *
+	 * @param string $raw 原文。
+	 * @param string $sig 簽章。
+	 * @return array{0:int,1:string} 狀態碼、內容。
+	 */
+	public static function handle( string $raw, string $sig ): array {
 		if ( '' === $raw || ! self::is_signed( $raw, $sig ) ) {
 			YSLogger::warning( 'PayNow 通知的簽章不符，沒有處理' );
-			self::reply( 401, 'invalid signature' );
+			if ( '' !== $sig ) {
+				YSSignals::saw( YSSignals::REFUSED, YSAttempts::ONSITE );
+			}
+			return array( 401, 'invalid signature' );
 		}
+		YSSignals::saw( YSSignals::NOTICE, YSAttempts::ONSITE );
 
 		$data    = json_decode( $raw, true );
 		$data    = is_array( $data ) ? array_change_key_case( $data, CASE_LOWER ) : array();
@@ -378,9 +395,10 @@ final class YSOnsiteEndpoints {
 		$order   = self::order_of( $key );
 		$attempt = $order ? YSAttempts::get( $order, $key ) : null;
 
-		if ( ! $attempt || $attempt['intent'] !== $intent ) {
+		// 簽章要是這筆付款那個環境的私鑰簽的：測試私鑰常常會給別人用，不能拿來通知正式的訂單。
+		if ( ! $attempt || $attempt['intent'] !== $intent || ! self::is_signed( $raw, $sig, $attempt['env'] ) ) {
 			YSLogger::warning( 'PayNow 通知找不到對應的訂單', array( 'attempt' => $key, 'intent' => $intent ) );
-			self::reply( 404, 'unknown payment' );
+			return array( 404, 'unknown payment' );
 		}
 
 		try {
@@ -389,12 +407,16 @@ final class YSOnsiteEndpoints {
 			$outcome = YSPaymentApplier::UNKNOWN;
 		}
 
-		// 通知說成功，但查詢還看不到：請 PayNow 再送一次，補查也會處理。
-		$says_paid = isset( $data['status'] ) && is_string( $data['status'] ) && 'success' === strtolower( $data['status'] );
-		if ( YSPaymentApplier::UNKNOWN === $outcome || ( $says_paid && ! in_array( $outcome, YSPaymentApplier::MONEY_IN, true ) ) ) {
-			self::reply( 503, 'try again' );
+		// 通知說成功，這一筆卻還沒有記成已付款：自己接著查，也請 PayNow 再送一次。
+		if ( isset( $data['status'] ) && is_string( $data['status'] ) && 'success' === strtolower( $data['status'] ) ) {
+			$saved = YSOrderLock::fresh( $order->get_id() );
+			$saved = $saved ? YSAttempts::get( $saved, $key ) : null;
+			if ( ! $saved || YSAttempts::STATE_PAID !== $saved['state'] ) {
+				YSRecheck::claim( $order->get_id(), $key );
+				$outcome = YSPaymentApplier::UNKNOWN;
+			}
 		}
-		self::reply( 200, 'OK' );
+		return YSPaymentApplier::UNKNOWN === $outcome ? array( 503, 'try again' ) : array( 200, 'OK' );
 	}
 
 	/**
@@ -413,15 +435,16 @@ final class YSOnsiteEndpoints {
 	}
 
 	/**
-	 * 核對通知的簽章；正式與測試的私鑰都試
+	 * 核對通知的簽章
 	 *
 	 * @param string $raw 原文。
 	 * @param string $sig 簽章。
+	 * @param string $env 要是哪個環境的私鑰簽的；空白時正式與測試都試。
 	 */
-	public static function is_signed( string $raw, string $sig ): bool {
+	public static function is_signed( string $raw, string $sig, string $env = '' ): bool {
 		$sig = strtolower( trim( $sig ) );
-		foreach ( array( YSOptions::PRODUCTION, YSOptions::SANDBOX ) as $env ) {
-			$key = YSOptions::private_key( $env );
+		foreach ( '' !== $env ? array( $env ) : array( YSOptions::PRODUCTION, YSOptions::SANDBOX ) as $one ) {
+			$key = YSOptions::private_key( $one );
 			if ( '' !== $key && hash_equals( hash_hmac( 'sha256', $raw, $key ), $sig ) ) {
 				return true;
 			}

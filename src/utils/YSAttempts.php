@@ -30,7 +30,7 @@ final class YSAttempts {
 	/** 最多保留幾次 */
 	const KEEP = 40;
 
-	/** 沒付成的，送出後多久內還要看 PayNow 有沒有收到錢（要包含一小時那一次補查） */
+	/** 改回「可以付款」的，送出後多久內，客人再付一次之前要先看 PayNow 有沒有收到錢 */
 	const WATCH_SECONDS = 7200;
 
 	/**
