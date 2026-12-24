@@ -501,8 +501,15 @@ final class YSPaymentApplier {
 
 		$before = $order->get_status();
 		$errors = count( $GLOBALS['EZSQL_ERROR'] ?? array() ); // WordPress 記下的資料庫錯誤
+		$done   = false;
+		$crash  = '';
 		add_filter( 'woocommerce_valid_order_statuses_for_payment_complete', $allow, 99, 2 );
-		$done = $order->payment_complete( $txn );
+		try {
+			$done = $order->payment_complete( $txn );
+		} catch ( \Throwable $e ) {
+			// WooCommerce 存好訂單才通知其他外掛，而且只接得住一般例外；其他外掛的程式錯誤（例如 TypeError）會一路中斷到這裡。
+			$crash = $e->getMessage() . ' @ ' . str_replace( wp_normalize_path( ABSPATH ), '', wp_normalize_path( $e->getFile() ) ) . ':' . $e->getLine();
+		}
 		remove_filter( 'woocommerce_valid_order_statuses_for_payment_complete', $allow, 99 );
 
 		$saved   = YSOrderLock::fresh( $order->get_id() );
@@ -510,7 +517,11 @@ final class YSPaymentApplier {
 		$is_lost = $failed && $saved && $saved->get_status() === $before && $order->get_status() !== $before;
 		$is_paid = $saved && ! $is_lost && self::is_paid( $saved );
 		if ( ! $done || ! $is_paid ) {
-			YSLogger::warning( 'WooCommerce 入帳時發生錯誤', array( 'order' => $order->get_id(), 'outcome' => $is_paid ? 'saved' : 'not_saved' ) );
+			YSLogger::warning( 'WooCommerce 入帳時發生錯誤', array( 'order' => $order->get_id(), 'outcome' => $is_paid ? 'saved' : 'not_saved', 'reason' => $crash ) );
+		}
+		if ( $is_paid && '' !== $crash ) {
+			/* translators: %s: error message */
+			self::raise( $order, sprintf( __( 'PayNow 已經收到這筆付款，訂單也已經入帳。但是其他外掛接著處理這張訂單時發生錯誤，請檢查通知信、物流單、發票與訂閱有沒有完成。錯誤內容：%s', 'ys-paynow-payment' ), $crash ) );
 		}
 		return $is_paid;
 	}

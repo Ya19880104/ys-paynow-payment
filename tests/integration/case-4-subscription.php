@@ -88,6 +88,10 @@ $copied  = function ( array $names ) use ( $renewal ) {
 };
 same( '物流與發票的資料帶到下一期', $others, $copied( array_keys( $others ) ) );
 same( '舊外掛的付款紀錄不帶', array(), $copied( array_keys( $old ) ) );
+foreach ( $others + $old as $name => $value ) {
+	$parent->delete_meta_data( $name ); // 留著的話，好用版擴充會在下面每一期去建立物流單
+}
+$parent->save();
 
 title( '續扣成功' );
 $renewal = $renew( $subscription );
@@ -371,3 +375,25 @@ same( '會員資料建不起來：照樣可以付，重新整理也沿用同一�
 YSPaynowMock::set( 'rules', array() );
 ok( '恢復後換成會記住卡片的一筆', '' !== attempt( $order, step( 'prepare', $order )['attempt'] )['customer'] );
 wp_set_current_user( 0 );
+
+title( '入帳後，別的外掛發生程式錯誤' );
+$member = make_user();
+wp_set_current_user( $member );
+list( $order, $subscription ) = $subscribe( $member );
+YSPaynowMock::set( 'cards', array( array( 'token' => 'card-token-E', 'suffix' => '4242', 'card_type' => 'VISA' ) ) );
+$attempt = send_onsite( $order );
+YSPaynowMock::succeed( $attempt['intent'] );
+$answer = other_plugin_breaks(
+	function () use ( $order, $attempt ) {
+		return step( 'confirm', $order, array( 'attempt' => $attempt['key'] ) );
+	}
+);
+same( '首次付款：卡片照樣綁到訂閱', array( true, 'card-token-E' ), array( isset( $answer['redirect'] ), wcs_get_subscription( $subscription->get_id() )->get_meta( YSOrderMeta::CARD_TOKEN ) ) );
+$renewal = $renew( $subscription );
+YSPaynowMock::set( 'charge', array( 'success' ) );
+other_plugin_breaks(
+	function () use ( $charge, $renewal ) {
+		$charge( $renewal );
+	}
+);
+same( '續扣：入帳，並請店家檢查', array( 'processing', 1 ), array( fresh( $renewal )->get_status(), notes( $renewal, '別的外掛壞了' ) ) );

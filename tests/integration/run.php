@@ -195,6 +195,28 @@ function broken_db( $pattern, callable $run ) {
 		$wpdb->suppress_errors( $quiet );
 	}
 }
+/** 執行期間，訂單一變成處理中，別的外掛就發生程式錯誤（例如 PHP 8 的 TypeError，WooCommerce 接不住） */
+function other_plugin_breaks( callable $run ) {
+	$break = function () {
+		throw new TypeError( '別的外掛壞了' );
+	};
+	add_action( 'woocommerce_order_status_processing', $break );
+	try {
+		return $run();
+	} finally {
+		remove_action( 'woocommerce_order_status_processing', $break );
+	}
+}
+function mails_with( $text ) {
+	return count(
+		array_filter(
+			YSPaynowMock::$mails,
+			function ( $mail ) use ( $text ) {
+				return false !== strpos( $mail['message'], $text );
+			}
+		)
+	);
+}
 function on_plan( $hook, array $args ) {
 	return count(
 		as_get_scheduled_actions(

@@ -42,6 +42,21 @@ same( '後到的失敗不算', Applier::PAID, YSRecheck::check( $order->get_id()
 same( '仍是處理中', 'processing', fresh( $order )->get_status() );
 ok( '已付款的訂單不能再準備付款', isset( step( 'prepare', $order )['redirect'] ) );
 
+title( '入帳後，別的外掛發生程式錯誤' );
+$order   = make_order( 'ys_paynow_credit' );
+$attempt = send_onsite( $order );
+YSPaynowMock::succeed( $attempt['intent'] );
+$mails  = mails_with( '別的外掛壞了' );
+$answer = other_plugin_breaks(
+	function () use ( $order, $attempt ) {
+		return step( 'confirm', $order, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) );
+	}
+);
+ok( '客人照樣到感謝頁', isset( $answer['redirect'] ) && false !== strpos( $answer['redirect'], 'order-received' ) );
+same( '照樣入帳', array( 'processing', YSAttempts::STATE_PAID ), array( fresh( $order )->get_status(), attempt( $order )['state'] ) );
+same( '請店家檢查：備註與信各一則', array( 1, $mails + 1 ), array( notes( $order, '別的外掛壞了' ), mails_with( '別的外掛壞了' ) ) );
+same( '再通知一次：不重複提醒', array( Applier::PAID, 1 ), array( YSRecheck::check( $order->get_id(), attempt( $order ), 'webhook' ), notes( $order, '別的外掛壞了' ) ) );
+
 title( '刷卡失敗後再刷一次' );
 $order   = make_order( 'ys_paynow_credit' );
 $attempt = send_onsite( $order );
