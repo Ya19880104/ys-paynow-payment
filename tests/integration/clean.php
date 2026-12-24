@@ -78,6 +78,8 @@ $is_gone = "LEFT JOIN {$p}posts p ON p.ID=t.%1\$s LEFT JOIN {$p}wc_orders o ON o
 $first   = function () use ( $wpdb, $p, $since, $is_gone, $rows ) {
 	$found   = array_map( 'intval', wp_list_pluck( $rows, 'id' ) ); // 這次找到的測試訂單
 	$found[] = (int) $wpdb->get_var( "SELECT MIN(t.comment_post_ID) FROM {$p}comments t " . sprintf( $is_gone, 'comment_post_ID' ) . " AND t.comment_type='order_note' AND t.comment_date_gmt >= '$since'" );
+	$found[] = (int) $wpdb->get_var( "SELECT MIN(t.order_id) FROM {$p}wc_order_stats t " . sprintf( $is_gone, 'order_id' ) . " AND t.date_created_gmt >= '$since'" );
+	$found[] = (int) $wpdb->get_var( "SELECT MIN(t.id) FROM ( SELECT CAST(SUBSTRING(args,2) AS UNSIGNED) AS id FROM {$p}actionscheduler_actions WHERE hook='wc-admin_import_orders' AND scheduled_date_gmt >= '$since' ) t " . sprintf( $is_gone, 'id' ) );
 	$found   = array_filter( $found );
 	return $found ? min( $found ) : 0;
 };
@@ -165,7 +167,7 @@ if ( $from ) {
 }
 $wpdb->query( "DELETE FROM {$p}woocommerce_sessions WHERE $visits" );
 $orphans();
-$list = $ids ? implode( ',', $ids ) : '0';
+$list = $ids ? implode( ',', $ids ) : '-1'; // 用 0 會找到所有沒有上層的訂單
 
 // 核對
 $say( '剩下的訂單', (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$p}wc_orders WHERE id IN ($list) OR parent_order_id IN ($list) OR billing_email $mail" ) );
