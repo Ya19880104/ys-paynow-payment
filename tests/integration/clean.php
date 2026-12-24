@@ -75,8 +75,11 @@ $say( '商品銷量', $product() );
 // 沒有主人的殘留：WooCommerce 刪訂單時會留下備註、訂閱的品項、報表列與跑完的排程。
 // 只看編號在第一張測試訂單之後、而且訂單已經不存在的。
 $is_gone = "LEFT JOIN {$p}posts p ON p.ID=t.%1\$s LEFT JOIN {$p}wc_orders o ON o.id=t.%1\$s WHERE p.ID IS NULL AND o.id IS NULL";
-$first   = function () use ( $wpdb, $p, $since, $is_gone ) {
-	return (int) $wpdb->get_var( "SELECT MIN(t.comment_post_ID) FROM {$p}comments t " . sprintf( $is_gone, 'comment_post_ID' ) . " AND t.comment_type='order_note' AND t.comment_date_gmt >= '$since'" );
+$first   = function () use ( $wpdb, $p, $since, $is_gone, $rows ) {
+	$found   = array_map( 'intval', wp_list_pluck( $rows, 'id' ) ); // 這次找到的測試訂單
+	$found[] = (int) $wpdb->get_var( "SELECT MIN(t.comment_post_ID) FROM {$p}comments t " . sprintf( $is_gone, 'comment_post_ID' ) . " AND t.comment_type='order_note' AND t.comment_date_gmt >= '$since'" );
+	$found   = array_filter( $found );
+	return $found ? min( $found ) : 0;
 };
 $places  = array(
 	'comments'                  => 'comment_post_ID',
