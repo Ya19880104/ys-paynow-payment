@@ -17,6 +17,7 @@ use yangsheep\paynow\payment\handlers\YSNotifier;
 use yangsheep\paynow\payment\handlers\YSPaymentApplier;
 use yangsheep\paynow\payment\utils\YSAttempts;
 use yangsheep\paynow\payment\utils\YSLockBusyException;
+use yangsheep\paynow\payment\utils\YSLogger;
 use yangsheep\paynow\payment\utils\YSOptions;
 use yangsheep\paynow\payment\utils\YSSignals;
 
@@ -169,8 +170,12 @@ final class YSRecheck {
 			$attempt = $is_old ? YSAttempts::get( YSAttempts::adopt( $order ), $key ) : $attempt;
 			$answer  = self::query( $attempt );
 			YSPaymentApplier::apply( $order_id, $key, $answer, 'claim' );
-		} catch ( YSLockBusyException $e ) {
-			unset( $e ); // 訂單還在處理，等下一次。
+		} catch ( \Throwable $e ) {
+			// 訂單還在處理，或其他外掛出錯：等下一次。最後一次要往下走，才能告訴店家。
+			if ( ! $is_last && ! $e instanceof YSLockBusyException ) {
+				throw $e; // 讓排程記下是哪裡出錯。
+			}
+			YSLogger::warning( '接著查的這一次沒有完成', array( 'order' => $order_id, 'attempt' => $key, 'reason' => YSPaymentApplier::crash( $e ) ) );
 		}
 
 		$order   = wc_get_order( $order_id );
@@ -182,12 +187,30 @@ final class YSRecheck {
 			self::start( $order_id, $key ); // PayNow 說還在等繳費：交回一般的補查，查到期限過後。
 			return;
 		}
-		$message = $answer->is( YSPaymentResult::PAID )
+		if ( YSPaymentApplier::is_paid( $order ) ) {
 			/* translators: %s: payment number */
-			? __( 'PayNow 已經收到這筆付款（單號 %s），但是訂單一直沒有存成已付款，可能是資料庫或其他外掛出錯。請先排除問題，再到訂單頁按「向 PayNow 查詢」重新入帳；還是不行，核對後把訂單改成「處理中」。', 'ys-paynow-payment' )
+			$message = __( 'PayNow 說過這筆付款成功了（單號 %s），但是過了 24 小時還是沒有記到訂單上。這張訂單已經是付清的，請到 PayNow 核對客人有沒有付兩次；有的話，退掉其中一筆。', 'ys-paynow-payment' );
+		} elseif ( $answer->is( YSPaymentResult::PAID ) ) {
 			/* translators: %s: payment number */
-			: __( 'PayNow 說過這筆付款成功了（單號 %s），但是過了 24 小時還是沒有確認。請到 PayNow 核對有沒有收到這筆錢；有收到，就到訂單頁按「向 PayNow 查詢」，還是不行再把訂單改成「處理中」。', 'ys-paynow-payment' );
+			$message = __( 'PayNow 已經收到這筆付款（單號 %s），但是訂單一直沒有存成已付款，可能是資料庫或其他外掛出錯。請先排除問題，再到訂單頁按「向 PayNow 查詢」重新入帳；還是不行，核對後把訂單改成「處理中」。', 'ys-paynow-payment' );
+		} else {
+			/* translators: %s: payment number */
+			$message = __( 'PayNow 說過這筆付款成功了（單號 %s），但是過了 24 小時還是沒有確認。請到 PayNow 核對有沒有收到這筆錢；有收到，就到訂單頁按「向 PayNow 查詢」，還是不行再把訂單改成「處理中」。', 'ys-paynow-payment' );
+			if ( $attempt && $attempt['auto'] ) {
+				$message .= __( '沒有收到，把訂單改成「失敗」，就能重新扣款或請客人付款。', 'ys-paynow-payment' );
+			}
+		}
 		self::tell( $order_id, sprintf( $message, $key ) );
+	}
+
+	/**
+	 * PayNow 說過這一次付款成功，這裡還沒有記好，正在接著查
+	 *
+	 * @param int   $order_id 訂單編號。
+	 * @param array $attempt  這一次付款。
+	 */
+	public static function is_claimed( int $order_id, array $attempt ): bool {
+		return YSAttempts::STATE_PAID !== $attempt['state'] && self::has_schedule( $order_id, $attempt['key'], self::CLAIM );
 	}
 
 	/**
@@ -214,26 +237,35 @@ final class YSRecheck {
 			return 'wait';
 		}
 
-		// 更早的已經由排程處理，只看最近三次；PayNow 沒有回應時也不再問下一次，避免顧客等太久。
-		$state  = 'clear';
-		$silent = array();
-		foreach ( array_slice( YSAttempts::unsettled( $order ), -3, null, true ) as $attempt ) {
-			if ( isset( $silent[ $attempt['route'] ] ) ) {
+		// PayNow 說付過款、還沒有記好的先看，不管先前判成什麼。其他的從最近送出的看起，只看三次，更早的由排程處理。
+		$claimed = array_filter(
+			YSAttempts::all( $order ),
+			function ( $attempt ) use ( $order_id ) {
+				return self::is_claimed( $order_id, $attempt );
+			}
+		);
+		$recent  = array_reverse( array_slice( YSAttempts::unsettled( $order ), -3, null, true ), true );
+		$state   = 'clear';
+		$silent  = array();
+		foreach ( $claimed + $recent as $attempt ) {
+			$is_onsite = YSAttempts::ONSITE === $attempt['route'];
+			$age       = time() - (int) $attempt['sent'];
+			$is_new    = $age < ( $attempt['auto'] ? DAY_IN_SECONDS : self::HOLD_SECONDS );
+			// PayNow 沒有回應時不再問更早的，避免顧客等太久；剛送出的站內付還不確定就要擋，一定要問。
+			if ( isset( $silent[ $attempt['route'] ] ) && ! ( $is_onsite && $is_new ) ) {
 				continue;
 			}
 
-			$age     = time() - (int) $attempt['sent'];
-			$is_new  = $age < ( $attempt['auto'] ? DAY_IN_SECONDS : self::HOLD_SECONDS );
 			$outcome = self::check( $order_id, $attempt, 'before_pay' );
-
-			if ( in_array( $outcome, YSPaymentApplier::MONEY_IN, true ) ) {
+			if ( in_array( $outcome, YSPaymentApplier::MONEY_IN, true ) || ( $is_onsite && YSPaymentApplier::WAITING === $outcome ) ) {
 				return 'done';
 			}
+			// PayNow 說付過款，只是還沒有記好：這時不管查到什麼，都不能讓他再付一次。
+			if ( self::is_claimed( $order_id, $attempt ) ) {
+				return 'wait';
+			}
 			// 顧客從跳轉付款頁按上一頁回來，是要改用別的方式付，不需要擋。
-			if ( YSAttempts::ONSITE === $attempt['route'] ) {
-				if ( YSPaymentApplier::WAITING === $outcome ) {
-					return 'done';
-				}
+			if ( $is_onsite ) {
 				$is_starting = YSAttempts::STATE_SENT === $attempt['state'] && $age < self::START_SECONDS;
 				if ( ( YSPaymentApplier::UNKNOWN === $outcome && $is_new ) || ( YSPaymentApplier::UNPAID === $outcome && $is_starting ) ) {
 					return 'wait';
@@ -246,10 +278,6 @@ final class YSRecheck {
 				}
 			}
 			if ( YSPaymentApplier::UNKNOWN === $outcome ) {
-				// PayNow 說付過了，只是還沒有存進訂單，這時不能讓他再付一次。
-				if ( self::has_schedule( $order_id, $attempt['key'], self::CLAIM ) ) {
-					return 'wait';
-				}
 				$silent[ $attempt['route'] ] = true;
 			}
 		}
@@ -398,8 +426,8 @@ final class YSRecheck {
 				/* translators: %s: payment number */
 				$message = __( '訂單收到付款成功的通知（單號 %s），但是向 PayNow 查詢時沒有這筆成功的付款。出貨前請到 PayNow 核對。', 'ys-paynow-payment' );
 			}
-		} elseif ( self::has_schedule( $order_id, $attempt['key'], self::CLAIM ) ) {
-			return; // PayNow 說過付款成功，還在接著查；最後由那邊告訴店家。
+		} elseif ( self::is_claimed( $order_id, $attempt ) ) {
+			return; // 還在接著查；最後由那邊告訴店家。
 		} elseif ( YSAttempts::STATE_WAITING === $attempt['state'] && $can_ask ) {
 			/* translators: %s: payment number */
 			$message = __( '繳費期限已經過了，還是問不到 PayNow 客人有沒有繳費（單號 %s）。請到 PayNow 核對，再決定要不要取消訂單。', 'ys-paynow-payment' );

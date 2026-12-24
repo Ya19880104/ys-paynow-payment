@@ -701,7 +701,7 @@ final class YSPaymentApplier {
 	 *
 	 * @param \Throwable $e 錯誤。
 	 */
-	private static function crash( \Throwable $e ): string {
+	public static function crash( \Throwable $e ): string {
 		return $e->getMessage() . ' @ ' . str_replace( wp_normalize_path( ABSPATH ), '', wp_normalize_path( $e->getFile() ) ) . ':' . $e->getLine();
 	}
 }

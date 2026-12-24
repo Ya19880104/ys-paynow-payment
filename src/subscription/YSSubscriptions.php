@@ -173,7 +173,7 @@ final class YSSubscriptions {
 			return;
 		}
 		if ( 'clear' !== $state ) {
-			// 前一次自動扣款還沒有結果：保留訂單。客人正在自己付款：訂單不動，晚一點再看。
+			// 前一次扣款還沒有結果，或 PayNow 說已經付過款：保留訂單，不再扣。客人正在自己付款：訂單不動，晚一點再看。
 			if ( self::is_charging( $order_id ) ) {
 				self::hold( $order_id );
 			} else {
@@ -306,13 +306,13 @@ final class YSSubscriptions {
 	}
 
 	/**
-	 * 有沒有自動扣款還在等結果
+	 * 有沒有自動扣款還在等結果，或 PayNow 說付過款、這裡還沒有記好的付款
 	 *
 	 * @param int $order_id 訂單編號。
 	 */
 	private static function is_charging( int $order_id ): bool {
-		foreach ( YSAttempts::in_state( YSOrderLock::fresh( $order_id ), YSAttempts::STATE_SENT ) as $attempt ) {
-			if ( $attempt['auto'] ) {
+		foreach ( YSAttempts::all( YSOrderLock::fresh( $order_id ) ) as $attempt ) {
+			if ( ( $attempt['auto'] && YSAttempts::STATE_SENT === $attempt['state'] ) || YSRecheck::is_claimed( $order_id, $attempt ) ) {
 				return true;
 			}
 		}

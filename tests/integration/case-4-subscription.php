@@ -167,6 +167,34 @@ YSPaynowMock::set( 'charge', array( 'success' ) );
 $charge( $renewal );
 same( '重試成功', array( 'processing', 'active' ), array( fresh( $renewal )->get_status(), $status( $subscription ) ) );
 
+title( '續扣：以為沒有扣到，後來通知說扣到了，但是還查不到' );
+foreach ( array( '後來查到了' => true, '過了一天還是查不到' => false ) as $when => $is_found ) {
+	$renewal = $renew( $subscription );
+	YSPaynowMock::set( 'charge', array( 'timeout' ) );
+	$charge( $renewal );
+	$attempt = attempt( $renewal );
+	YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'failed', 'payment' => array( 'status' => 'Failed' ) ) );
+	YSRecheck::run( $renewal->get_id(), $attempt['key'], 0 );
+	same( $when . '：先改成失敗', 'failed', fresh( $renewal )->get_status() );
+	YSRecheck::claim( $renewal->get_id(), $attempt['key'] ); // 收到付款成功的通知
+	YSPaynowMock::set( 'charge', array( 'success' ) );
+	$count = YSPaynowMock::count( 'charge' );
+	$charge( $renewal );
+	same( $when . '：訂閱外掛重試時不再扣，先保留訂單', array( $count, 'on-hold' ), array( YSPaynowMock::count( 'charge' ), fresh( $renewal )->get_status() ) );
+	if ( $is_found ) {
+		YSPaynowMock::succeed( $attempt['intent'] );
+	}
+	$times = 0;
+	while ( $times < 20 && tick( YSRecheck::CLAIM, $renewal, $attempt['key'] ) ) {
+		++$times;
+	}
+	same( $when . '：沒有排晚點再扣，只扣過一次', array( 0, $count ), array( on_plan( YSSubscriptions::RETRY, array( $renewal->get_id() ) ), YSPaynowMock::count( 'charge' ) ) );
+	same( $when . '：結果', array( $is_found ? 'processing' : 'on-hold', $is_found ? 0 : 1 ), array( fresh( $renewal )->get_status(), notes( $renewal, '沒有收到，把訂單改成「失敗」，就能重新扣款或請客人付款' ) ) );
+}
+fresh( $renewal )->update_status( 'failed' );
+$charge( $renewal );
+same( '店家確認沒有收到、改成失敗後，可以重新扣款', array( 'processing', 'active', $count + 1 ), array( fresh( $renewal )->get_status(), $status( $subscription ), YSPaynowMock::count( 'charge' ) ) );
+
 title( '續扣：綁定的卡被拒，改用預設卡' );
 $second = new \yangsheep\paynow\payment\customer\YSCardToken();
 $second->set_token( 'card-token-B' );
