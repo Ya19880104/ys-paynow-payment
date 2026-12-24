@@ -321,6 +321,19 @@ YSPaynowMock::succeed( attempt( $renewal, $ready['attempt'] )['intent'] );
 YSSubscriptions::charge_later( $renewal->get_id() );
 same( '客人付成功：入帳，不再扣款', array( 'processing', $count ), array( fresh( $renewal )->get_status(), YSPaynowMock::count( 'charge' ) ) );
 
+title( '建立扣款的同時，通知說客人先前自己付的那一筆付款成功' );
+$renewal = $renew( $subscription );
+$attempt = send_onsite( fresh( $renewal ) );
+YSPaynowMock::intent( $attempt['intent'], array( 'status' => 'draft', 'payment' => array( 'status' => 'Failed', 'meta' => array( 'respCode' => '51' ) ) ) );
+step( 'confirm', $renewal, array( 'attempt' => $attempt['key'], 'ended' => 'sure' ) );
+YSPaynowMock::$before['create'] = function () use ( $renewal, $attempt ) {
+	YSPaynowMock::$before = array();
+	YSRecheck::claim( $renewal->get_id(), $attempt['key'] );
+};
+$count = YSPaynowMock::count( 'charge' );
+$charge( $renewal );
+same( '不扣款，晚點再看', array( $count, 1 ), array( YSPaynowMock::count( 'charge' ), on_plan( YSSubscriptions::RETRY, array( $renewal->get_id() ) ) ) );
+
 title( '等著晚點再扣時，客人取消了訂閱' );
 list( , $other ) = $subscribe( $user );
 $other->update_status( 'active' );

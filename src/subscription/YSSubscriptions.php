@@ -243,9 +243,9 @@ final class YSSubscriptions {
 		$attempt  = YSOrderLock::run(
 			$order_id,
 			function ( $order ) use ( $opened, $since ) {
-				// 建立付款要花時間，這段時間客人可能自己付了，或另一個排程也在扣；紀錄沒有存到資料庫也不能扣。
+				// 建立付款要花時間，這段時間客人可能自己付了，或另一個排程也在扣，或剛收到前一筆付款成功的通知；紀錄沒有存到資料庫也不能扣。
 				$attempt = YSAttempts::get( $order, $opened['key'] );
-				if ( ! $attempt || YSPaymentApplier::is_paid( $order ) || YSAttempts::sent_since( $order, $since ) ) {
+				if ( ! $attempt || YSPaymentApplier::is_paid( $order ) || YSAttempts::sent_since( $order, $since ) || YSRecheck::has_claim( $order ) ) {
 					return null;
 				}
 				$attempt = YSAttempts::mark_sent( $order, $attempt );

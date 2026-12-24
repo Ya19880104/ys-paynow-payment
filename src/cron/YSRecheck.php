@@ -214,6 +214,20 @@ final class YSRecheck {
 	}
 
 	/**
+	 * 這張訂單有沒有 PayNow 說付過款、這裡還沒有記好的
+	 *
+	 * @param \WC_Order $order 訂單。
+	 */
+	public static function has_claim( $order ): bool {
+		foreach ( YSAttempts::all( $order ) as $attempt ) {
+			if ( self::is_claimed( $order->get_id(), $attempt ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * 立刻查一次並處理
 	 *
 	 * @param int    $order_id 訂單編號。
@@ -302,10 +316,8 @@ final class YSRecheck {
 			return $cancel;
 		}
 
-		foreach ( YSAttempts::all( $order ) as $attempt ) {
-			if ( self::is_claimed( $order->get_id(), $attempt ) ) {
-				return false;
-			}
+		if ( self::has_claim( $order ) ) {
+			return false;
 		}
 		foreach ( YSAttempts::in_state( $order, YSAttempts::STATE_SENT, YSAttempts::STATE_WAITING ) as $key => $attempt ) {
 			$until = YSAttempts::STATE_SENT === $attempt['state'] ? (int) $attempt['sent'] + DAY_IN_SECONDS : self::last_check( $attempt );

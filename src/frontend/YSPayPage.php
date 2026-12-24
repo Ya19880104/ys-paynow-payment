@@ -40,6 +40,9 @@ final class YSPayPage {
 	public static function init() {
 		add_action( 'template_redirect', array( __CLASS__, 'guard' ), 5 );
 		add_action( 'woocommerce_before_pay_action', array( __CLASS__, 'before_pay' ) );
+		// 訂閱外掛在 10 更新購物車裡的續訂資料，在 100 刪掉原本的訂閱再重建：要排在兩者中間。
+		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'before_checkout' ), 20, 3 );
+		add_action( 'woocommerce_store_api_checkout_order_processed', array( __CLASS__, 'before_checkout' ), 20 );
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'before_woocommerce_pay', array( __CLASS__, 'last_error' ) );
 	}
@@ -158,10 +161,51 @@ final class YSPayPage {
 	 * @param \WC_Order $order 訂單。
 	 */
 	public static function before_pay( $order ) {
-		$state = YSAttempts::all( $order ) ? self::settle( $order->get_id() ) : 'clear';
+		$state = self::state_of( $order );
 		if ( 'clear' !== $state ) {
 			self::leave( 'done' === $state ? $order->get_checkout_order_received_url() : $order->get_checkout_payment_url() );
 		}
+	}
+
+	/**
+	 * 結帳頁按下單時也要先看：WooCommerce 會沿用同一張還沒付款的訂單，客人可能改選了別家的付款方式
+	 *
+	 * 選 PayNow 的在付款頁會看，這裡不用重複。選了哪一種要看 WooCommerce 手上的訂單：前一次剛好入帳時，資料庫裡的已經改回 PayNow。
+	 *
+	 * @param int|\WC_Order  $order  區塊結帳給訂單，一般結帳給編號。
+	 * @param array          $posted 一般結帳的表單。
+	 * @param \WC_Order|null $loaded 一般結帳手上的訂單。
+	 * @throws \Exception 先不要付；WooCommerce 會把說明顯示在結帳頁。
+	 */
+	public static function before_checkout( $order, $posted = array(), $loaded = null ) {
+		$order = $loaded instanceof \WC_Order ? $loaded : $order;
+		$order = $order instanceof \WC_Order ? $order : wc_get_order( $order );
+		$state = $order && ! YSPaymentApplier::is_ours( $order ) ? self::state_of( $order ) : 'clear';
+		if ( 'clear' === $state ) {
+			return;
+		}
+
+		// 有些佈景把提示裡的連結顯示得和文字一樣，所以加底線，句子也寫明可以按。
+		$link = '<a href="%1$s" style="text-decoration:underline">%2$s</a>';
+		if ( 'done' === $state ) {
+			if ( WC()->cart ) {
+				WC()->cart->empty_cart(); // 和到了感謝頁一樣，免得再按一次又成立一張訂單。
+			}
+			$link = sprintf( $link, esc_url( $order->get_checkout_order_received_url() ), esc_html__( '查看訂單', 'ys-paynow-payment' ) );
+			/* translators: %s: link */
+			$text = esc_html__( '這張訂單已經付款或取得繳費代碼，請不要重複付款。請按 %s。', 'ys-paynow-payment' );
+		} elseif ( 'open' === $state ) {
+			$link = sprintf( $link, esc_url( add_query_arg( self::RESTART, '1', $order->get_checkout_payment_url() ) ), esc_html__( '重新付款', 'ys-paynow-payment' ) );
+			/* translators: %s: link */
+			$text = esc_html__( '前一次付款還在確認結果，請先不要重複付款。剛才沒有完成付款的話，請按 %s。', 'ys-paynow-payment' );
+		} else {
+			$text = esc_html__( '前一次付款還在確認結果，請先不要重複付款。付款成功會寄信通知；沒有成功的話，過幾分鐘再按一次。', 'ys-paynow-payment' );
+		}
+		$text = sprintf( $text, $link );
+
+		// 區塊結帳用一般的例外會變成伺服器錯誤（500）。
+		$class = '\Automattic\WooCommerce\StoreApi\Exceptions\RouteException';
+		throw class_exists( $class ) ? new $class( 'ys_paynow_payment_wait', $text, 400 ) : new \Exception( $text );
 	}
 
 	/**
@@ -275,6 +319,28 @@ final class YSPayPage {
 		$key   = isset( $_GET['key'] ) && is_string( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';
 		$order = $id && '' !== $key ? wc_get_order( $id ) : false;
 		return $order instanceof \WC_Order && hash_equals( (string) $order->get_order_key(), $key ) ? $order : null;
+	}
+
+	/**
+	 * 按下付款時，前面送出的付款是什麼情況，見 YSRecheck::settle()
+	 *
+	 * 向 PayNow 查要花時間，這段時間可能剛好付清，或收到付款成功的通知，所以查完再看一次。
+	 *
+	 * @param \WC_Order $order 訂單。
+	 */
+	private static function state_of( $order ): string {
+		if ( ! YSAttempts::all( $order ) ) {
+			return 'clear';
+		}
+		$state = self::settle( $order->get_id() );
+		$order = YSOrderLock::fresh( $order->get_id() );
+		if ( 'clear' !== $state || ! $order ) {
+			return $state;
+		}
+		if ( $order->is_paid() ) {
+			return 'done';
+		}
+		return YSRecheck::has_claim( $order ) ? 'wait' : 'clear';
 	}
 
 	/**

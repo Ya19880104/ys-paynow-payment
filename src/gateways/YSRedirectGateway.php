@@ -27,6 +27,9 @@ final class YSRedirectGateway extends \WC_Payment_Gateway {
 	/** PayNow 規定的最低交易金額 */
 	const MINIMUM = 30;
 
+	/** 前一次付款還沒有弄清楚，先不要送出 */
+	const WAIT = 'wait';
+
 	/** 各付款方式的 PayNow 代碼、後台名稱、結帳名稱、代碼繳費的種類 */
 	public static function types(): array {
 		return array(
@@ -153,11 +156,14 @@ final class YSRedirectGateway extends \WC_Payment_Gateway {
 		try {
 			$fields = YSOrderLock::run( (int) $order_id, array( $this, 'open_payment' ) );
 		} catch ( YSLockBusyException $e ) {
-			YSPayPage::waiting( $order_id );
-			return;
+			$fields = new \WP_Error( self::WAIT );
 		}
 		if ( is_wp_error( $fields ) ) {
-			wc_print_notice( $fields->get_error_message(), 'error' );
+			if ( self::WAIT === $fields->get_error_code() ) {
+				YSPayPage::waiting( $order_id );
+			} else {
+				wc_print_notice( $fields->get_error_message(), 'error' );
+			}
 			return;
 		}
 		YSRecheck::start( (int) $order_id, $fields['OrderNo'] );
@@ -187,6 +193,10 @@ final class YSRedirectGateway extends \WC_Payment_Gateway {
 	 * @return array|\WP_Error
 	 */
 	public function open_payment( $order ) {
+		// 打開這一頁時已經看過前一次的結果；拿到訂單鎖以前，可能剛好付清，或收到付款成功的通知。
+		if ( ! $order->needs_payment() || YSRecheck::has_claim( $order ) ) {
+			return new \WP_Error( self::WAIT );
+		}
 		if ( YSAttempts::too_many( $order ) ) {
 			return new \WP_Error( 'too_many', __( '這張訂單今天嘗試付款的次數太多，請明天再試，或聯絡店家。', 'ys-paynow-payment' ) );
 		}

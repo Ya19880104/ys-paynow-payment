@@ -45,6 +45,20 @@ async function block(c, method) {
 	await p.waitForTimeout(800);
 }
 const placeBlock = (c) => c.page.locator('.wc-block-components-checkout-place-order-button').click();
+/** 在 PayNow 付款表單按付款，到銀行驗證頁就離開；$change 是 PayNow 那邊的狀態 */
+async function leaveBank(c, change, scope = '') {
+	await c.plan({ change, leave: BASE + '/?ys_pnp_tool=sdk' });
+	await c.page.locator(scope + ' .ys-paynow-submit').click();
+	await c.page.waitForURL('**ys_pnp_tool=sdk**');
+}
+/** 結帳頁顯示「先不要重複付款」 */
+const refusal = (c) => c.page.locator('.woocommerce-error, .wc-block-components-notice-banner.is-error, .woocommerce-notices-wrapper .is-error', { hasText: '不要重複付款' }).first();
+/** 等提示出現，頁面也捲到提示之後截圖 */
+async function refused(c, shot) {
+	await refusal(c).waitFor({ timeout: 40000 });
+	await c.page.waitForTimeout(1500);
+	await c.shot(shot);
+}
 
 const cases = {
 	async classicok(c) {
@@ -113,6 +127,93 @@ const cases = {
 		await p.locator('#place_order').click();
 		await p.waitForURL('**paynow.com.tw**', { timeout: 40000 });
 		c.same('跳轉付款送到 PayNow', 'https://test.paynow.com.tw/service/etopm.aspx', p.url());
+	},
+	async classicother(c) {
+		// 銀行驗證做到一半，回結帳頁改用銀行轉帳
+		const p = await c.open();
+		await cart(c);
+		await classic(c, 'ys_paynow_credit');
+		await place(c);
+		const id = await p.evaluate(() => document.querySelector('dialog .ys-paynow-pay').dataset.order);
+		await leaveBank(c, DOING, 'dialog');
+		await classic(c, 'bacs');
+		await p.locator('#place_order').click();
+		await refused(c, 'checkout-other');
+		c.same('同一張訂單，還沒有交給銀行轉帳', 'pending', (await c.tool('look', { id })).status);
+		await refusal(c).locator('a', { hasText: '重新付款' }).click();
+		await p.locator('#payment').waitFor();
+		c.same('說前一次沒有做完，就能選付款方式', id, orderId(p.url()));
+		await p.locator('label[for=payment_method_bacs]').first().click();
+		await p.locator('#place_order').click();
+		await p.waitForURL('**order-received**');
+		c.same('同一張訂單改用銀行轉帳', ['on-hold', 'bacs', id], await c.tool('look', { id }).then((x) => [x.status, x.method, orderId(p.url())]));
+	},
+	async classicpaid(c) {
+		// 其實已經付成功，瀏覽器沒有回來，客人回結帳頁改用銀行轉帳
+		const p = await c.open({ mobile: true });
+		await cart(c);
+		await classic(c, 'ys_paynow_credit');
+		await place(c);
+		const id = await p.evaluate(() => document.querySelector('dialog .ys-paynow-pay').dataset.order);
+		await leaveBank(c, 'success', 'dialog');
+		await classic(c, 'bacs');
+		await p.locator('#place_order').click();
+		await refused(c, 'checkout-paid-mobile');
+		c.same('用前一次的付款入帳', ['processing', 'ys_paynow_credit'], await c.tool('look', { id }).then((x) => [x.status, x.method]));
+		const other = await c.ctx.newPage();
+		await other.goto(BASE + '/cart/');
+		c.same('購物車已經清空，再按一次也不會多一張訂單', 0, await other.locator('.cart_item, .wc-block-cart-items__row').count());
+		await other.close();
+		await refusal(c).locator('a').click();
+		await p.waitForURL('**order-received**');
+		c.same('連結到這張訂單', id, orderId(p.url()));
+	},
+	async classickeep(c) {
+		// 訂閱商品：擋下來的時候，原本那筆訂閱不能被訂閱外掛刪掉重建
+		const p = await c.open({ cookies: { ys_pnp_trial: '0', ys_pnp_manual: '1' } });
+		await member(c);
+		await cart(c, 1074, 1);
+		await classic(c, 'ys_paynow_credit_subscription');
+		await place(c);
+		const id = await p.evaluate(() => document.querySelector('dialog .ys-paynow-pay').dataset.order);
+		const before = (await c.tool('look', { id })).subs.map((s) => s.id);
+		await leaveBank(c, DOING, 'dialog');
+		await classic(c, 'bacs');
+		await p.locator('#place_order').click();
+		await refused(c, 'checkout-subscription-other');
+		c.same('訂閱還是同一筆', [1, before], [before.length, (await c.tool('look', { id })).subs.map((s) => s.id)]);
+	},
+	async classicrenew(c) {
+		// 續訂訂單的付款連結，訂閱外掛一律帶到結帳頁
+		const p = await c.open({ cookies: { ys_pnp_manual: '1' } });
+		const user = await member(c);
+		const renewal = await c.tool('renewal', { user: user.id, product: 1074 });
+		const id = String(renewal.id);
+		const pay = async (method) => {
+			await idle(p);
+			await p.fill('[name=billing_first_name]', '王測試');
+			await p.fill('[name=billing_phone]', '0912345678');
+			await idle(p);
+			await p.locator(`label[for=payment_method_${method}]`).first().click();
+			await idle(p);
+		};
+		await p.goto(renewal.choose);
+		c.same('付款連結到了結帳頁', true, p.url().includes('/checkout/') && !p.url().includes('order-pay'));
+		await pay('ys_paynow_credit_subscription');
+		await place(c);
+		c.same('付的就是這張續訂訂單', id, await p.evaluate(() => document.querySelector('dialog .ys-paynow-pay').dataset.order));
+		await leaveBank(c, DOING, 'dialog');
+		await p.goto(renewal.choose);
+		await pay('bacs');
+		await p.locator('#place_order').click();
+		await refused(c, 'checkout-renewal');
+		c.same('續訂訂單還沒有交給銀行轉帳', 'pending', (await c.tool('look', { id })).status);
+		await refusal(c).locator('a', { hasText: '重新付款' }).click();
+		await p.waitForURL((url) => url.pathname === '/checkout/');
+		await pay('bacs');
+		await p.locator('#place_order').click();
+		await p.waitForURL('**order-received**');
+		c.same('說前一次沒有做完，就能改用銀行轉帳', ['on-hold', 'bacs', id], await c.tool('look', { id }).then((x) => [x.status, x.method, orderId(p.url())]));
 	},
 	async classicsub(c) {
 		const p = await c.open({ cookies: { ys_pnp_trial: '0' } });
@@ -188,6 +289,29 @@ const cases = {
 		await placeBlock(c);
 		await p.waitForURL('**paynow.com.tw**', { timeout: 40000 });
 		c.same('跳轉付款送到 PayNow', 'https://test.paynow.com.tw/service/etopm.aspx', p.url());
+	},
+	async blockother(c) {
+		// 銀行驗證做到一半，回區塊結帳改用銀行轉帳
+		const p = await c.open({ admin: true });
+		await member(c);
+		await cart(c);
+		await block(c, 'ys_paynow_credit');
+		await placeBlock(c);
+		await p.waitForURL('**order-pay**', { timeout: 40000 });
+		await c.ready();
+		const id = orderId(p.url());
+		await leaveBank(c, DOING);
+		await block(c, 'bacs');
+		await placeBlock(c);
+		await refused(c, 'block-other');
+		c.same('同一張訂單，還沒有交給銀行轉帳', 'pending', (await c.tool('look', { id })).status);
+		await refusal(c).locator('a', { hasText: '重新付款' }).click();
+		await p.locator('#payment').waitFor();
+		c.same('說前一次沒有做完，就能選付款方式', id, orderId(p.url()));
+		await block(c, 'bacs');
+		await placeBlock(c);
+		await p.waitForURL('**order-received**', { timeout: 40000 });
+		c.same('回到區塊結帳，同一張訂單改用銀行轉帳', ['on-hold', 'bacs', id], await c.tool('look', { id }).then((x) => [x.status, x.method, orderId(p.url())]));
 	},
 	async blocksub(c) {
 		const p = await c.open({ admin: true, cookies: { ys_pnp_trial: '0' } });

@@ -11,6 +11,7 @@
  * ?ys_pnp_tool=sdk     假的刷卡元件
  * ?ys_pnp_tool=page    區塊結帳測試頁的網址；還沒有就建立一頁私人的
  * ?ys_pnp_tool=user    建立測試會員
+ * ?ys_pnp_tool=renewal 建立一張等會員自己付款的續訂訂單
  * ?ys_pnp_tool=login   以測試帳號登入；再帶 ys_pnp_admin 這個 cookie，就能看後台畫面
  * ?ys_pnp_tool=email   看一封訂單信的內容
  * ?ys_pnp_tool=clean   刪除測試訂單、測試會員與狀態
@@ -94,6 +95,16 @@ if ( isset( $_COOKIE['ys_pnp_trial'] ) ) {
 	);
 }
 
+// 續訂也可以選不能自動扣款的付款方式（例如銀行轉帳），只影響這個瀏覽器。
+if ( isset( $_COOKIE['ys_pnp_manual'] ) ) {
+	add_filter(
+		'pre_option_woocommerce_subscriptions_accept_manual_renewals',
+		function () {
+			return 'yes';
+		}
+	);
+}
+
 // 用假的刷卡元件；ys_pnp_sdk=real 時用真的。
 add_action(
 	'wp_enqueue_scripts',
@@ -141,6 +152,31 @@ add_action(
 			$user = wp_insert_user( array( 'user_login' => $name, 'user_pass' => wp_generate_password( 24 ), 'user_email' => $name . '@example.com', 'role' => 'customer' ) );
 			update_user_meta( $user, '_ys_pnp_test', '1' );
 			wp_send_json( array( 'id' => $user, 'login' => $name ) );
+		}
+
+		if ( 'renewal' === $tool ) {
+			$user  = absint( $in['user'] );
+			$item  = wc_get_product( absint( $in['product'] ) );
+			$order = wc_create_order( array( 'customer_id' => $user ) );
+			$order->update_meta_data( '_ys_pnp_test', '1' );
+			$order->save();
+			$subscription = wcs_create_subscription(
+				array(
+					'order_id'         => $order->get_id(),
+					'customer_id'      => $user,
+					'billing_period'   => 'month',
+					'billing_interval' => 1,
+					'start_date'       => gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS ),
+				)
+			);
+			$subscription->add_product( $item, 1 );
+			$subscription->calculate_totals( false );
+			$subscription->update_status( 'active' );
+			$renewal = wcs_create_renewal_order( $subscription );
+			$renewal->update_meta_data( '_ys_pnp_test', '1' );
+			$renewal->save();
+			wcs_get_subscription( $subscription->get_id() )->update_status( 'on-hold' );
+			wp_send_json( array( 'id' => $renewal->get_id(), 'choose' => $renewal->get_checkout_payment_url(), 'subscription' => $subscription->get_id() ) );
 		}
 
 		if ( 'login' === $tool ) {

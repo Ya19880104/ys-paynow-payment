@@ -185,8 +185,8 @@ final class YSOnsiteEndpoints {
 				if ( YSPaymentApplier::is_paid( $order ) ) {
 					return 'done';
 				}
-				if ( YSAttempts::sent_since( $order, $since ) ) {
-					return 'wait'; // 另一個分頁剛好也按下付款。
+				if ( YSAttempts::sent_since( $order, $since ) || YSRecheck::has_claim( $order ) ) {
+					return 'wait'; // 另一個分頁剛好也按下付款，或剛收到前一筆付款成功的通知。
 				}
 
 				$attempt = YSAttempts::get( $order, $key );
