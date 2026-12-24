@@ -1,6 +1,7 @@
 <?php
 // 資料庫寫入失敗（例如忙碌時互相等待而被拒絕）：WooCommerce 不會回報，外掛要自己確認有存到，沒有就不送出
 
+use yangsheep\paynow\payment\admin\YSOrderMetaBox;
 use yangsheep\paynow\payment\api\YSPaymentResult;
 use yangsheep\paynow\payment\cron\YSRecheck;
 use yangsheep\paynow\payment\handlers\YSPaymentApplier as Applier;
@@ -79,7 +80,8 @@ broken_db(
 		YSRecheck::run( $order->get_id(), $attempt['key'], count( YSRecheck::STEPS ) - 1 );
 	}
 );
-same( '告訴店家錢已經收到', array( 'pending', 1 ), array( fresh( $order )->get_status(), notes( $order, '一直沒有存成已付款' ) ) );
+same( '告訴店家錢已經收到', array( 'pending', 1 ), array( fresh( $order )->get_status(), notes( $order, '再到訂單頁按「向 PayNow 查詢」重新入帳' ) ) );
+same( '排除問題後按查詢就入帳，之後可以退款', array( Applier::PAID, 'processing', true ), array( YSOrderMetaBox::look_up( fresh( $order ) ), fresh( $order )->get_status(), $gateways['ys_paynow_credit']->can_refund_order( fresh( $order ) ) ) );
 
 title( '網站本來就有別的查詢一直失敗，又有外掛把付清的虛擬帳號訂單改回「保留」' );
 $order   = make_order( 'ys_paynow_atm' );

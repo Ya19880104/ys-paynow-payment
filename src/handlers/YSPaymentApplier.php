@@ -651,6 +651,11 @@ final class YSPaymentApplier {
 				throw $e;
 			}
 			YSLogger::warning( '其他外掛處理訂單時發生錯誤', array( 'order' => $order->get_id(), 'attempt' => $attempt['key'], 'reason' => self::crash( $e ) ) );
+			if ( $saved->get_status() !== $order->get_status() ) {
+				// 舊版訂單儲存先寫付款紀錄，才寫訂單狀態，可能停在中間。
+				/* translators: 1: order status, 2: error */
+				self::raise( $order, sprintf( __( '其他外掛發生錯誤，訂單狀態沒有存成「%1$s」，請手動修改。錯誤內容：%2$s', 'ys-paynow-payment' ), wc_get_order_status_name( $order->get_status() ), self::crash( $e ) ) );
+			}
 		}
 	}
 
