@@ -5,14 +5,14 @@
  * PayNow 金流：站內付（信用卡、分期、虛擬帳號、超商代碼、LINE Pay、Apple Pay、訂閱扣款）與跳轉付款頁。
  *
  * @link              https://yangsheep.com.tw
- * @since             2.0.0
+ * @since             1.0BETA
  * @package           yangsheep\paynow\payment
  *
  * @wordpress-plugin
  * Plugin Name:       YS PAYNOW PAYMENT VIA WOOCOMMERCE
- * Plugin URI:        https://yangsheep.com.tw/plugins/ys-paynow-payment
- * Description:       整合 PayNow 金流至 WooCommerce，支援站內付信用卡、分期、虛擬帳號、超商代碼、LINE Pay、Apple Pay、訂閱扣款、退款與跳轉付款頁，並自動帶入舊版 PayNow Payment 的設定。
- * Version:           2.0.0
+ * Plugin URI:        https://yangsheep.com.tw/wordpress-plugins/ys-paynow-payment/
+ * Description:       整合 PayNow 金流至 WooCommerce，支援站內付信用卡、分期、虛擬帳號、超商代碼、LINE Pay、Apple Pay、訂閱扣款、退款與跳轉付款頁，並自動帶入舊版 PayNow Payment 的設定。目前為測試版，正式收款前請先用自己的 PayNow 帳號測試付款與退款。
+ * Version:           1.0BETA
  * Author:            YANGSHEEP DESIGN
  * Author URI:        https://yangsheep.com.tw
  * License:           GPL-2.0+
@@ -37,7 +37,7 @@ if ( ! defined( 'WPINC' ) ) {
 | 外掛常數定義
 |--------------------------------------------------------------------------
 */
-define( 'YS_PAYNOW_PAYMENT_VERSION', '2.0.0' );
+define( 'YS_PAYNOW_PAYMENT_VERSION', '1.0BETA' );
 define( 'YS_PAYNOW_PAYMENT_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'YS_PAYNOW_PAYMENT_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'YS_PAYNOW_PAYMENT_BASENAME', plugin_basename( __FILE__ ) );
