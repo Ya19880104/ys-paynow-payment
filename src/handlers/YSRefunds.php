@@ -42,11 +42,15 @@ final class YSRefunds {
 	const DONE       = 'done';        // 已退款
 	const REFUSED    = 'refused';     // 沒有退款
 
+	/** @var array<int,float> 這次退款之前，訂單已經登記的退款總額 */
+	private static $before = array();
+
 	/**
 	 * 掛上排程與訂單頁按鈕
 	 */
 	public static function init() {
 		add_action( self::HOOK, array( __CLASS__, 'follow_up' ), 10, 3 );
+		add_action( 'woocommerce_before_order_refund_object_save', array( __CLASS__, 'remember' ) );
 		add_action( 'admin_post_' . self::ANSWER, array( __CLASS__, 'answer' ) );
 	}
 
@@ -55,6 +59,18 @@ final class YSRefunds {
 	| 退款
 	|----------------------------------------------------------------------
 	*/
+
+	/**
+	 * 記下這次退款之前登記過多少；WooCommerce 會先存這次的退款，才呼叫 refund()
+	 *
+	 * @param \WC_Order_Refund $refund 即將存檔的退款。
+	 */
+	public static function remember( $refund ) {
+		$order = $refund->get_id() ? false : wc_get_order( $refund->get_parent_id() );
+		if ( $order instanceof \WC_Order ) {
+			self::$before[ $order->get_id() ] = array_sum( self::booked( $order ) );
+		}
+	}
 
 	/**
 	 * 要退的是哪一次付款；不能從這裡退時回 null
@@ -102,6 +118,8 @@ final class YSRefunds {
 	 * @return true|\WP_Error
 	 */
 	public static function refund( int $order_id, $amount, string $reason ) {
+		$before = self::$before[ $order_id ] ?? null;
+		unset( self::$before[ $order_id ] );
 		$whole = YSAmount::parse( (float) $amount );
 		if ( ! $whole ) {
 			return self::error( __( 'PayNow 只能退整數金額，請輸入沒有小數的金額。', 'ys-paynow-payment' ) );
@@ -128,8 +146,9 @@ final class YSRefunds {
 		}
 
 		$id = strtolower( bin2hex( random_bytes( 5 ) ) );
-		if ( ! self::reserve( $order_id, $id, $paid, $whole ) ) {
-			return self::error( __( '這張訂單正在處理別的動作，還沒有送出退款，請稍後再試。', 'ys-paynow-payment' ) );
+		$stop = self::reserve( $order_id, $id, $paid, $whole, $before );
+		if ( '' !== $stop ) {
+			return self::error( $stop );
 		}
 
 		add_action(
@@ -244,18 +263,25 @@ final class YSRefunds {
 	/**
 	 * 先記下這一筆，才能送出；同一時間只能有一筆還沒處理完的
 	 *
-	 * @param int    $order_id 訂單編號。
-	 * @param string $id       退款紀錄。
-	 * @param array  $paid     那一次付款。
-	 * @param int    $amount   金額。
+	 * @param int        $order_id 訂單編號。
+	 * @param string     $id       退款紀錄。
+	 * @param array      $paid     那一次付款。
+	 * @param int        $amount   金額。
+	 * @param float|null $before   這次退款之前登記過多少；不知道時為 null。
+	 * @return string 不能送出的原因；空白為可以送出。
 	 */
-	private static function reserve( int $order_id, string $id, array $paid, int $amount ): bool {
+	private static function reserve( int $order_id, string $id, array $paid, int $amount, $before ): string {
+		$busy = __( '這張訂單正在處理別的動作，還沒有送出退款，請稍後再試。', 'ys-paynow-payment' );
 		try {
 			return YSOrderLock::run(
 				$order_id,
-				function ( $order ) use ( $id, $paid, $amount ) {
+				function ( $order ) use ( $id, $paid, $amount, $before, $busy ) {
 					if ( self::unfinished( $order ) ) {
-						return false;
+						return $busy;
+					}
+					// 兩個人同時按：先按的剛退完，後按的看到的還是舊餘額，照送就會多退一次。
+					if ( null !== $before && array_sum( self::booked( $order ) ) - $amount - $before > 0.5 ) {
+						return __( '這張訂單剛剛登記了另一筆退款，所以這次沒有送出。請重新整理訂單，確認後再操作。', 'ys-paynow-payment' );
 					}
 					self::put(
 						$order,
@@ -274,11 +300,11 @@ final class YSRefunds {
 							'time'   => time(),
 						)
 					);
-					return YSOrderLock::save_sent( $order, YSOrderMeta::REFUNDS, $id );
+					return YSOrderLock::save_sent( $order, YSOrderMeta::REFUNDS, $id ) ? '' : $busy;
 				}
 			);
 		} catch ( YSLockBusyException $e ) {
-			return false;
+			return $busy;
 		}
 	}
 

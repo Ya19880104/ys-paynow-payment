@@ -656,6 +656,30 @@ YSRefunds::recheck( $order->get_id() );
 same( '照樣查到完成、補上登記', array( array( 'done' ), 1 ), array( $records( $order ), notes( $order, '確定有送到' ) ) );
 YSPaynowMock::set( 'refund_status', 'success' );
 
+title( '兩個人同時按同一筆退款' );
+$memory = new ReflectionProperty( YSRefunds::class, 'before' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$memory->setAccessible( true );
+}
+foreach ( array( '站內付' => 'refund', '跳轉' => 'R_gp' ) as $route => $op ) {
+	$order = 'refund' === $op ? $paid_onsite() : $paid_redirect();
+	$count = YSPaynowMock::count( $op );
+	$first = null;
+	$other = function ( $new ) use ( &$other, &$first, $refund, $order, $memory ) {
+		if ( ! $new->get_id() ) {
+			remove_action( 'woocommerce_before_order_refund_object_save', $other, 20 );
+			$mine  = $memory->getValue();
+			$first = $refund( $order, '300' );
+			$memory->setValue( null, $mine ); // 真的是兩個人時，各自的請求各記各的
+		}
+	};
+	add_action( 'woocommerce_before_order_refund_object_save', $other, 20 ); // 後按的人已經通過 WooCommerce 的檢查，先按的人剛好退完
+	$second = $refund( $order, '300' );
+	same( $route . '：先按的退出去，後按的請他重新整理', array( true, true ), array( $first, false !== strpos( (string) $second, '重新整理' ) ) );
+	same( $route . '：只送一次、只登記一筆', array( $count + 1, 300.0, 1 ), array( YSPaynowMock::count( $op ), $refunded( $order ), count( $records( $order ) ) ) );
+	same( $route . '：重新整理後要再退，照樣可以', array( true, $count + 2, 600.0 ), array( $refund( $order, '300' ), YSPaynowMock::count( $op ), $refunded( $order ) ) );
+}
+
 title( '沒有 PayNow 付款的訂單' );
 $order = make_order( 'paynow-credit' );
 same( '不能從這裡退', false, $gateways['paynow-credit']->can_refund_order( fresh( $order ) ) );
